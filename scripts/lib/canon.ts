@@ -39,7 +39,15 @@ export async function verifyCanonical(value: unknown, signatureB64: string, publ
   return crypto.subtle.verify("Ed25519", key, unb64(signatureB64), new TextEncoder().encode(canonicalJson(value)));
 }
 
-export type Envelope = { index: IndexPayload; keyId: string; signature: string };
+/**
+ * Production: `{ index, bundle }`, a Sigstore bundle over canonicalJson(index), signed keyless by the sign-index workflow.
+ * Development and tests: `{ index, keyId, signature }`, ed25519 with a key from a key table.
+ */
+export type Envelope = { index: IndexPayload; bundle: unknown } | { index: IndexPayload; keyId: string; signature: string };
+
+/** Who signs the production index: this repository's sign-index workflow on main (override with INDEX_SIGNER for a fork). */
+export const SIGNER = process.env.INDEX_SIGNER ?? "https://github.com/Mod-Launcher-Horizon/horizonmods6-index/.github/workflows/sign-index.yml@refs/heads/main";
+export const SIGNER_ISSUER = "https://token.actions.githubusercontent.com";
 export type IndexPayload = { kind: "horizon.index"; schema: 1; seq: number; issuedAt: string; expiresAt: string; source: { repo: string; run: string }; mods: IndexMod[] };
 export type Revoked = { at: string; reason: string; ref?: string } | null;
 export type FileHash = { path: string; sha256: string; size: number };
@@ -51,9 +59,22 @@ export type Release = {
 };
 export type IndexMod = { ident: string; revoked: Revoked; releases: Release[] };
 
-/** Public index keys by id: keys/index-public.json, `{ "index-1": "<base64 of the raw 32-byte key>" }`. */
-export async function verifyEnvelope(env: Envelope, keys: Record<string, string>): Promise<boolean> {
+/**
+ * Verifies either envelope. Keyless: the bundle must sign exactly canonicalJson(index), by SIGNER (identity and issuer;
+ * the launcher also pins the owner id, the ref, a GitHub-hosted runner and the trigger). ed25519: `keys` is the table,
+ * `{ "dev-index-1": "<base64 of the raw 32-byte key>" }`; production has none.
+ */
+export async function verifyEnvelope(env: Envelope, keys: Record<string, string> = {}, signer = SIGNER): Promise<boolean> {
+  if (env.index?.kind !== "horizon.index") return false;
+  if ("bundle" in env) {
+    const { verify } = await import("sigstore");
+    try {
+      await verify(env.bundle as Parameters<typeof verify>[0], Buffer.from(canonicalJson(env.index)), { certificateIdentityURI: signer, certificateIssuer: SIGNER_ISSUER });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   const raw = keys[env.keyId];
-  if (!raw || env.index?.kind !== "horizon.index") return false;
-  return verifyCanonical(env.index, env.signature, unb64(raw));
+  return !!raw && verifyCanonical(env.index, env.signature, unb64(raw));
 }

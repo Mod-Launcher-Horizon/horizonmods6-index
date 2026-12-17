@@ -9,6 +9,7 @@ import { runChecks } from "./lib/checks.js";
 import { gateway } from "./lib/gateway.js";
 
 const [, , prevPath = "previous.json", outPath = "payload.json"] = process.argv;
+// Production lists are keyless; the key table only matters for development lists.
 const keys = JSON.parse(readFileSync("keys/index-public.json", "utf8")) as Record<string, string>;
 const prevRaw = readFileSync(prevPath, "utf8").trim();
 const previous = prevRaw && prevRaw !== "{}" ? (JSON.parse(prevRaw) as Envelope) : null;

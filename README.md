@@ -33,7 +33,7 @@ quietly take it:
    bypass. Protect `published`: only the workflow pushes, no force pushes, no deletion.
 3. An environment named `index-signing` with **deployment branches limited to `main`**: the signing job runs only from
    `main`, never from another branch, a fork or a pull request.
-4. The signing key: see "Key custody" below. Never reuse a key: not the app updater's (minisign, in
+4. Signing is keyless (see "Key custody" below): no key to create or store. Never reuse a key for development lists: not the app updater's (minisign, in
    `tauri.conf.json`), not the Atlas key. A test in horizonmods6-app fails if an index key equals either.
 5. Put the public halves in `keys/index-public.json` (`{ "index-1": "<base64 raw 32-byte key>" }`) and in
    `app/crates/hz-index/src/keys.rs`. The dev key in `test/dev-keys.json` is public and only for tests.
@@ -44,8 +44,9 @@ quietly take it:
 **Decided (2026-12-17): keyless Sigstore.** The sign job requests a short-lived certificate for its own identity
 (`sign-index.yml` on `main`) and holds no secret; launchers pin that exact repository, workflow, branch, a GitHub-hosted
 runner and the trigger. The signature proves which workflow signed, not that anyone approved, so the branch protection
-above stays mandatory. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing". The
-signing scripts here still use an ed25519 key and change when the launcher side lands.
+above stays mandatory. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing".
+`scripts/sign-index.ts` signs with sigstore-js; the envelope is `{ index, bundle }`. No `INDEX_SIGNING_KEY` secret is
+needed. `keys/index-public.json` and `test/dev-keys.json` only matter for development lists (ed25519).
 
 The options that were weighed:
 - **Environment secret** (works today): the private key is the `INDEX_SIGNING_KEY` secret of `index-signing`. Simple,

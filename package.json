@@ -8,7 +8,8 @@
   },
   "dependencies": {
     "@horizon/contracts": "file:./shared/contracts",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.2",
+    "sigstore": "^4.1.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

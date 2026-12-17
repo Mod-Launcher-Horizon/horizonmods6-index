@@ -1,6 +1,9 @@
 # Started by the gateway after an approval or a revocation, and daily so expiresAt stays fresh.
-# Three jobs: build (downloads untrusted packs, no key), sign (the only job with the key, in the protected
-# index-signing environment), publish (commits to the published branch and sends the envelope to the gateway).
+# Three jobs: build (downloads untrusted packs), sign (in the protected index-signing environment, limited to main),
+# publish (commits to the published branch and sends the envelope to the gateway).
+# Signing is keyless: no secret exists anywhere. The sign job proves its identity (this workflow, on main) to Sigstore
+# through its GitHub OIDC token, and launchers pin exactly that identity. That proves which workflow signed, not that
+# anyone approved: branch protection on main (2 reviews, code owners) is what makes this workflow trustworthy.
 name: sign-index
 on:
   workflow_dispatch:
@@ -34,6 +37,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: index-signing
+    permissions: { contents: read, id-token: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -44,7 +48,6 @@ jobs:
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm tsx scripts/sign-index.ts payload.json index.json
-        env: { INDEX_SIGNING_KEY: "${{ secrets.INDEX_SIGNING_KEY }}", INDEX_KEY_ID: "${{ vars.INDEX_KEY_ID }}" }
       - run: pnpm tsx scripts/verify-index.ts index.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: signed, path: index.json }
