@@ -24,14 +24,38 @@ A new release whose download differs from what was reviewed, or whose checks now
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 
 ## Setting it up (admins, once)
-1. Create this repository (public) in the org. Protect `main` (reviews required) and `published` (only the workflow pushes).
-2. Generate the index keys offline (`index-1`, and `index-2` kept for rotation). Put the base64 PKCS#8 private key of
-   `index-1` in the `INDEX_SIGNING_KEY` secret of an environment named `index-signing` that only `main` can use; set
-   the variable `INDEX_KEY_ID = index-1`.
-3. Put the public halves in `keys/index-public.json` (`{ "index-1": "<base64 raw 32-byte key>" }`) and in
+A separate repository only narrows *who* can reach the signing key: anyone who can change a workflow on `main` can still
+make it sign, or print the key. So changes to `main` are locked down, and the key is kept where a workflow change cannot
+quietly take it:
+1. Create this repository (public) in the org.
+2. Protect `main` (ruleset): pull requests only, **2 approving reviews**, review from code owners (`.github/CODEOWNERS`
+   covers the workflows, the scripts and the keys), stale approvals dismissed on new commits, no force pushes, no
+   bypass. Protect `published`: only the workflow pushes, no force pushes, no deletion.
+3. An environment named `index-signing` with **deployment branches limited to `main`**: the signing job runs only from
+   `main`, never from another branch, a fork or a pull request.
+4. The signing key: see "Key custody" below. Never reuse a key: not the app updater's (minisign, in
+   `tauri.conf.json`), not the Atlas key. A test in horizonmods6-app fails if an index key equals either.
+5. Put the public halves in `keys/index-public.json` (`{ "index-1": "<base64 raw 32-byte key>" }`) and in
    `app/crates/hz-index/src/keys.rs`. The dev key in `test/dev-keys.json` is public and only for tests.
-4. Variables: `GATEWAY` (the gateway's address, also the OIDC audience) and `INDEX_MAINTAINERS` (JSON list of logins).
-5. Gateway side: see horizonmods6-backend DEPLOY.md, "Release checks and the signed index".
+6. Variables: `GATEWAY` (the gateway's address, also the OIDC audience) and `INDEX_MAINTAINERS` (JSON list of logins).
+7. Gateway side: see horizonmods6-backend DEPLOY.md, "Release checks and the signed index".
+
+## Key custody (decide before going live)
+- **Environment secret** (works today): the private key is the `INDEX_SIGNING_KEY` secret of `index-signing`. Simple,
+  but a workflow change that gets through review could print it, and a printed key can then sign anywhere, unseen.
+- **Cloud KMS key** (Ed25519, e.g. Google Cloud KMS `EC_SIGN_ED25519`): the key never leaves the KMS; the signing job
+  gets permission through GitHub OIDC (this repository, `main`, environment `index-signing`) and asks the KMS to sign.
+  A bad workflow change could still get one list signed while it is live, but never the key itself, and every signature
+  is in the KMS audit log. Launchers are unchanged (still an ed25519 key).
+- **Keyless (Sigstore/cosign)**: no key at all; the signature is bound to this repository's workflow identity and logged
+  in a public transparency log. Launchers would need Sigstore verification (a larger change in hz-index).
+- **Hardware key**: signing needs a person with the device, so publishing is no longer automatic. Best used as an
+  offline *root* that signs the online key's public half with an expiry, so a leaked online key can be replaced quickly.
+
+## Replay protection (in place)
+Every signed list has `seq` (previous + 1) and `expiresAt` (14 days after signing). Launchers refuse a lower `seq`, or the
+same `seq` with different content, and pause installs and updates once a list expired; the gateway refuses to store a
+`seq` that does not go up.
 
 `shared` is horizonmods6-shared (for `checkPack`). It points at the schema 2 branch until that is merged.
 
