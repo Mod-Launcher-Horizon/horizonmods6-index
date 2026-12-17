@@ -4,7 +4,7 @@ import type { FileHash, IndexMod, IndexPayload, Release, Revoked } from "./canon
 
 export type StateRelease = {
   rev: string; channel: string; builds: string[]; archive: { sha256: string; size: number; at: string }; files: { path: string; size: number }[];
-  review: Release["review"]; revoked: Revoked;
+  review: Release["review"]; revoked: Revoked; withdrawn?: boolean;
 };
 export type State = { mods: { ident: string; revoked: Revoked; releases: StateRelease[] }[] };
 export type Fetched = { archive: { sha256: string; size: number }; files: FileHash[]; checksPassed: boolean; why?: string };
@@ -45,7 +45,7 @@ export async function buildIndex(opts: {
         if (old.archive.sha256 !== s.archive.sha256 || old.archive.size !== s.archive.size) throw new GuardError(`${k}: the gateway reports a different archive than the signed one`);
         if (s.revoked && !old.revoked) revoked.push(k);
         // Revocation is one-way: once signed as revoked, it stays revoked.
-        releases.push({ ...old, revoked: old.revoked ?? s.revoked });
+        releases.push({ ...old, revoked: old.revoked ?? s.revoked, withdrawn: !!s.withdrawn });
         continue;
       }
       if (s.revoked) continue; // revoked before it was ever signed: nothing to disable on any machine
@@ -53,7 +53,7 @@ export async function buildIndex(opts: {
       const got = await opts.fetch(s, m.ident);
       if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${k}: downloaded archive differs from the one reviewed`); continue; }
       if (!got.checksPassed) { refused.push(`${k}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
-      releases.push({ rev: s.rev, channel: s.channel, builds: s.builds, archive: s.archive, files: got.files, review: s.review, revoked: null, authorSig: null });
+      releases.push({ rev: s.rev, channel: s.channel, builds: s.builds, archive: s.archive, files: got.files, review: s.review, revoked: null, authorSig: null, withdrawn: !!s.withdrawn });
       added.push(k);
     }
     if (releases.length || m.revoked) mods.push({ ident: m.ident, revoked: prevModRevoked.get(m.ident) ?? m.revoked, releases });

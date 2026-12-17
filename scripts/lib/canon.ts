@@ -46,6 +46,8 @@ export type FileHash = { path: string; sha256: string; size: number };
 export type Release = {
   rev: string; channel: string; builds: string[]; archive: { sha256: string; size: number; at: string }; files: FileHash[];
   review: { approvedBy: string | null; approvedAt: string; checkRun: string | null } | null; revoked: Revoked; authorSig: null;
+  /** Yanked or its mod deleted: not offered any more, installed copies keep working. Can change both ways; revoked cannot. */
+  withdrawn?: boolean;
 };
 export type IndexMod = { ident: string; revoked: Revoked; releases: Release[] };
 

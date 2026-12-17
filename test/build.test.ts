@@ -70,4 +70,12 @@ describe("buildIndex", () => {
     expect(next.revoked).toEqual(["a/b"]);
     expect(next.payload.mods[0]!.revoked).toEqual({ at: "2026-12-17T12:00:00Z", reason: "malware" });
   });
+
+  it("carries withdrawal both ways, unlike revocation", async () => {
+    const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] })).payload;
+    const off = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("a"), { withdrawn: true })] }] }, prev)).payload;
+    expect(off.mods[0]!.releases[0]!.withdrawn).toBe(true);
+    const back = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] }, off)).payload;
+    expect(back.mods[0]!.releases[0]!.withdrawn).toBe(false);
+  });
 });
