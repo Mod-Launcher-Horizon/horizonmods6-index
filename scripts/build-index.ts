@@ -1,0 +1,29 @@
+// sign-index.yml, build job: no key here. Reads the gateway's state, verifies the previous signed index, downloads and
+// re-checks every new release, applies the guards, and writes payload.json for the sign job.
+// Usage: tsx scripts/build-index.ts previous.json payload.json
+import { readFileSync, writeFileSync } from "node:fs";
+import { download, hashPack } from "./lib/archive.js";
+import { type Envelope, verifyEnvelope } from "./lib/canon.js";
+import { DEFAULT_LIMITS, buildIndex, type State } from "./lib/build.js";
+import { runChecks } from "./lib/checks.js";
+import { gateway } from "./lib/gateway.js";
+
+const [, , prevPath = "previous.json", outPath = "payload.json"] = process.argv;
+const keys = JSON.parse(readFileSync("keys/index-public.json", "utf8")) as Record<string, string>;
+const prevRaw = readFileSync(prevPath, "utf8").trim();
+const previous = prevRaw && prevRaw !== "{}" ? (JSON.parse(prevRaw) as Envelope) : null;
+if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the previous published index does not verify: stop and investigate");
+
+const state = (await (await gateway("/index-state")).json()) as State;
+const { payload, added, revoked, refused } = await buildIndex({
+  previous: previous?.index ?? null, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
+  limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
+  fetch: async (r, ident) => {
+    const pack = hashPack(await download(r.archive.at));
+    const c = runChecks(pack, { ident, rev: r.rev });
+    return { archive: pack.archive, files: pack.files, checksPassed: c.errors.length === 0, why: c.errors.map((e) => e.code).join(", ") };
+  },
+});
+writeFileSync(outPath, JSON.stringify(payload));
+console.log(`seq ${payload.seq}: ${added.length} added, ${revoked.length} revoked`);
+for (const r of refused) console.log(`::warning::not signed: ${r}`);

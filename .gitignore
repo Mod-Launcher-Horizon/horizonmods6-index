@@ -1,0 +1,6 @@
+node_modules/
+*.hzpack
+payload.json
+index.json
+report.json
+previous.json

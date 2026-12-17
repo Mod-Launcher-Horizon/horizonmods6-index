@@ -1,0 +1,100 @@
+{
+  "index": {
+    "expiresAt": "2026-12-31T10:00:00Z",
+    "issuedAt": "2026-12-17T10:00:00Z",
+    "kind": "horizon.index",
+    "mods": [
+      {
+        "ident": "novaridge/dusk",
+        "releases": [
+          {
+            "archive": {
+              "at": "github:novaridge/dusk@0123456789abcdef0123456789abcdef01234567:dusk.hzpack",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "size": 3
+            },
+            "authorSig": null,
+            "builds": [
+              "1.0.2.1"
+            ],
+            "channel": "stable",
+            "files": [
+              {
+                "path": "native/dusk.dll",
+                "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "size": 1
+              },
+              {
+                "path": "pack.json",
+                "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "size": 2
+              }
+            ],
+            "rev": "2.1.0",
+            "review": {
+              "approvedAt": "2026-12-17T09:00:00Z",
+              "approvedBy": "mod-a",
+              "checkRun": "https://github.com/x/y/actions/runs/1"
+            },
+            "revoked": null
+          },
+          {
+            "archive": {
+              "at": "github:novaridge/dusk@0123456789abcdef0123456789abcdef01234567:dusk2.hzpack",
+              "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "size": 3
+            },
+            "builds": [
+              "1.0.2.1"
+            ],
+            "channel": "stable",
+            "files": [],
+            "rev": "2.2.0",
+            "revoked": {
+              "at": "2026-12-17T09:30:00Z",
+              "reason": "malware",
+              "ref": "rev-12"
+            }
+          },
+          {
+            "archive": {
+              "at": "x",
+              "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "size": 3
+            },
+            "channel": "beta",
+            "files": [],
+            "rev": "3.0.0-beta.1"
+          }
+        ],
+        "revoked": null
+      },
+      {
+        "ident": "bad/actor",
+        "releases": [
+          {
+            "archive": {
+              "at": "x",
+              "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "size": 1
+            },
+            "files": [],
+            "rev": "1.0.0"
+          }
+        ],
+        "revoked": {
+          "at": "2026-12-16T00:00:00Z",
+          "reason": "stolen work"
+        }
+      }
+    ],
+    "schema": 1,
+    "seq": 1,
+    "source": {
+      "repo": "horizonmods6-index",
+      "run": "1"
+    }
+  },
+  "keyId": "dev-index-1",
+  "signature": "aCvtIoYjnUcCEKwHRwdPD4j9WIZmPJPj7QIIw44r+eXiamyafTlTaViOuzRCrUCxr+53EGD5tsGUgGy+DctnCA=="
+}

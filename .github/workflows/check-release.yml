@@ -1,0 +1,73 @@
+# Started by the gateway when a creator publishes a version. No secrets: it downloads untrusted packs.
+name: check-release
+run-name: check ${{ inputs.ident }}@${{ inputs.rev }}
+on:
+  workflow_dispatch:
+    inputs:
+      version_id: { type: string, required: true }
+      ident:      { type: string, required: true }
+      rev:        { type: string, required: true }
+      source:     { type: string, required: true }   # github, gitlab, codeberg or radicle
+      repo:       { type: string, required: true }
+      commit:     { type: string, required: true }
+      path:       { type: string, required: true }
+      sha256:     { type: string, required: true }
+permissions: { contents: read }
+concurrency: { group: "check-${{ inputs.version_id }}", cancel-in-progress: true }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: read, id-token: write, attestations: read }
+    env:
+      VERSION_ID: ${{ inputs.version_id }}
+      IDENT: ${{ inputs.ident }}
+      REV: ${{ inputs.rev }}
+      SOURCE: ${{ inputs.source }}
+      REPO: ${{ inputs.repo }}
+      COMMIT: ${{ inputs.commit }}
+      PACK_PATH: ${{ inputs.path }}
+      SHA256: ${{ inputs.sha256 }}
+      GATEWAY: ${{ vars.GATEWAY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { submodules: recursive, persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Tell the gateway the run started
+        run: pnpm tsx -e "import('./scripts/lib/gateway.ts').then(g => g.gateway('/checks/' + process.env.VERSION_ID, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'running', runUrl: process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + process.env.GITHUB_RUN_ID }) }))"
+      - name: Download, hash and check
+        id: checks
+        continue-on-error: true
+        run: pnpm tsx scripts/check-release.ts
+      - name: Verify build attestations
+        id: attest
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if [ ! -s attest.json ] || [ "$(jq length attest.json)" = "0" ]; then echo "result=none" >> "$GITHUB_OUTPUT"; exit 0; fi
+          mkdir -p outputs && cd outputs && unzip -q ../pack.hzpack && cd ..
+          result=ok
+          for row in $(jq -c '.[]' attest.json); do
+            file=$(echo "$row" | jq -r .file); repo=$(echo "$row" | jq -r .repo | sed -E 's#^https://github.com/##')
+            workflow=$(echo "$row" | jq -r .workflow)
+            gh attestation verify "outputs/$file" --repo "$repo" --signer-workflow "$repo/$workflow" || result=failed
+          done
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      - name: ClamAV
+        id: clamav
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clamav > /dev/null && sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --quiet || true
+          if [ ! -f pack.hzpack ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
+          mkdir -p scan && cd scan && unzip -q ../pack.hzpack && cd ..
+          set +e; clamscan -r --infected --no-summary scan; code=$?; set -e
+          case $code in 0) r=clean;; 1) r=found;; *) r=error;; esac
+          echo "result=$r" >> "$GITHUB_OUTPUT"
+      - name: Report to the gateway
+        if: always()
+        run: pnpm tsx scripts/post-report.ts "${{ steps.attest.outputs.result || 'none' }}" "${{ steps.clamav.outputs.result || 'error' }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: report, path: report.json, if-no-files-found: ignore }
