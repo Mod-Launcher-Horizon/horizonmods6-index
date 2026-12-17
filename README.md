@@ -40,7 +40,14 @@ quietly take it:
 6. Variables: `GATEWAY` (the gateway's address, also the OIDC audience) and `INDEX_MAINTAINERS` (JSON list of logins).
 7. Gateway side: see horizonmods6-backend DEPLOY.md, "Release checks and the signed index".
 
-## Key custody (decide before going live)
+## Key custody
+**Decided (2026-12-17): keyless Sigstore.** The sign job requests a short-lived certificate for its own identity
+(`sign-index.yml` on `main`) and holds no secret; launchers pin that exact repository, workflow, branch, a GitHub-hosted
+runner and the trigger. The signature proves which workflow signed, not that anyone approved, so the branch protection
+above stays mandatory. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing". The
+signing scripts here still use an ed25519 key and change when the launcher side lands.
+
+The options that were weighed:
 - **Environment secret** (works today): the private key is the `INDEX_SIGNING_KEY` secret of `index-signing`. Simple,
   but a workflow change that gets through review could print it, and a printed key can then sign anywhere, unseen.
 - **Cloud KMS key** (Ed25519, e.g. Google Cloud KMS `EC_SIGN_ED25519`): the key never leaves the KMS; the signing job
