@@ -1,0 +1,3 @@
+# Signed test data: the exact bytes matter, never convert line endings.
+test/data/** -text
+test/golden-index.json -text
