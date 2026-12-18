@@ -65,7 +65,7 @@ Every signed list has `seq` (previous + 1) and `expiresAt` (14 days after signin
 same `seq` with different content, and pause installs and updates once a list expired; the gateway refuses to store a
 `seq` that does not go up.
 
-`shared` is horizonmods6-shared (for `checkPack`). It points at the schema 2 branch until that is merged.
+`shared` is horizonmods6-shared (for `checkPack`), at a commit of its `main` branch.
 
 ## Tests
 `pnpm test`: the guards, the checks on built packs, and the golden vector from the launcher (`test/golden-index.json`),

@@ -1,0 +1,5 @@
+packages:
+  - .
+# tsx uses esbuild, whose install script pnpm 12 refuses unless it is allowed here.
+allowBuilds:
+  esbuild: true
