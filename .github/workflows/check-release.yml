@@ -37,7 +37,8 @@ jobs:
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - name: Tell the gateway the run started
-        run: pnpm tsx -e "import('./scripts/lib/gateway.ts').then(g => g.gateway('/checks/' + process.env.VERSION_ID, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'running', runUrl: process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + process.env.GITHUB_RUN_ID }) }))"
+        run: |
+          pnpm tsx -e "import('./scripts/lib/gateway.ts').then(g => g.gateway('/checks/' + process.env.VERSION_ID, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'running', runUrl: process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + process.env.GITHUB_RUN_ID }) }))"
       - name: Download, hash and check
         id: checks
         continue-on-error: true
