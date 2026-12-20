@@ -20,9 +20,12 @@ const key = (ident: string, rev: string) => `${ident}@${rev}`;
 const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
 /**
  * A signed revocation is lifted only when the gateway no longer reports it and reports instead an overturn that two different
- * admins agreed on (one asked, another approved). The gateway merely forgetting a revocation changes nothing.
+ * admins agreed on (one asked, another approved) and that is newer than the revocation being lifted. The gateway merely
+ * forgetting a revocation changes nothing, and an overturn older than the revocation (a stale decision left from an earlier
+ * round) cannot lift a later revocation: that would need a fresh two-admin decision.
  */
-const liftable = (now: Revoked, o: Overturned | undefined) => !now && !!o && !!o.askedBy && !!o.approvedBy && o.askedBy !== o.approvedBy;
+const liftable = (now: Revoked, o: Overturned | undefined, signed: Revoked) =>
+  !now && !!o && !!o.askedBy && !!o.approvedBy && o.askedBy !== o.approvedBy && (!signed || Date.parse(o.at) > Date.parse(signed.at));
 
 export async function buildIndex(opts: {
   previous: IndexPayload | null; state: State; now: Date; run: string; repo: string;
@@ -52,7 +55,7 @@ export async function buildIndex(opts: {
         if (old.archive.sha256 !== s.archive.sha256 || old.archive.size !== s.archive.size) throw new GuardError(`${k}: the gateway reports a different archive than the signed one`);
         if (s.revoked && !old.revoked) revoked.push(k);
         // Once signed as revoked, it stays revoked, unless two admins overturned the revocation.
-        const lift = !!old.revoked && liftable(s.revoked, s.overturned);
+        const lift = !!old.revoked && liftable(s.revoked, s.overturned, old.revoked);
         if (lift) lifted.push(k);
         releases.push({ ...old, revoked: lift ? null : old.revoked ?? s.revoked, withdrawn: !!s.withdrawn });
         continue;
@@ -66,7 +69,7 @@ export async function buildIndex(opts: {
       added.push(k);
     }
     const before = prevModRevoked.get(m.ident) ?? null;
-    const liftMod = !!before && liftable(m.revoked, m.overturned);
+    const liftMod = !!before && liftable(m.revoked, m.overturned, before);
     if (liftMod) lifted.push(m.ident);
     if (releases.length || m.revoked || (before && !liftMod)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, releases });
   }

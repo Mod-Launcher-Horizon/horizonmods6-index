@@ -107,6 +107,35 @@ describe("buildIndex", () => {
     expect(again.revoked).toEqual(["a/b@1.1.0"]);
   });
 
+  it("does not lift a later revocation with a stale overturn older than it (release and mod)", async () => {
+    const revoked1 = { at: "2026-12-17T11:00:00Z", reason: "malware" };
+    const overturn1 = { at: "2026-12-18T09:00:00Z", askedBy: "chief", approvedBy: "boss" };
+    const revoked2 = { at: "2026-12-19T11:00:00Z", reason: "back again" };
+    const fresh = { at: "2026-12-20T09:00:00Z", askedBy: "chief", approvedBy: "boss" };
+    const relOf = (over: Partial<StateRelease> = {}) => [rel("1.0.0"), rel("1.1.0", h("b"), over)];
+    const modsOf = (rover: Partial<StateRelease>, mover: object) =>
+      ({ mods: [{ ident: "a/b", revoked: null, releases: relOf(rover) }, { ident: "c/d", revoked: null, releases: [rel("1.0.0", h("c"))], ...mover }] } as State);
+    // Revoke, lift it with two admins, then revoke the same release and mod again.
+    const p0 = (await build(modsOf({}, {}))).payload;
+    const p1 = (await build(modsOf({ revoked: revoked1 }, { revoked: revoked1 }), p0)).payload;
+    const p2 = (await build(modsOf({ overturned: overturn1 }, { overturned: overturn1 }), p1)).payload;
+    expect(p2.mods[0]!.releases[1]!.revoked).toBeNull();
+    expect(p2.mods[1]!.revoked).toBeNull();
+    const p3 = (await build(modsOf({ revoked: revoked2 }, { revoked: revoked2 }), p2)).payload;
+    expect(p3.mods[0]!.releases[1]!.revoked).toEqual(revoked2);
+    expect(p3.mods[1]!.revoked).toEqual(revoked2);
+    // The gateway forgets the revocation but reports only the OLD overturn (older than revoked2): nothing is lifted.
+    const stale = await build(modsOf({ overturned: overturn1 }, { overturned: overturn1 }), p3);
+    expect(stale.lifted).toEqual([]);
+    expect(stale.payload.mods[0]!.releases[1]!.revoked).toEqual(revoked2);
+    expect(stale.payload.mods[1]!.revoked).toEqual(revoked2);
+    // A fresh two-admin overturn newer than revoked2 lifts both.
+    const ok = await build(modsOf({ overturned: fresh }, { overturned: fresh }), p3);
+    expect(ok.lifted).toEqual(["a/b@1.1.0", "c/d"]);
+    expect(ok.payload.mods[0]!.releases[1]!.revoked).toBeNull();
+    expect(ok.payload.mods[1]!.revoked).toBeNull();
+  });
+
   it("guard 3 covers lifts too: more than the limit in one run needs a manual run", async () => {
     const revoked = { at: "2026-12-17T11:00:00Z", reason: "broken" };
     const overturned = { at: "2026-12-18T09:00:00Z", askedBy: "chief", approvedBy: "boss" };
