@@ -20,7 +20,9 @@ const { payload, added, revoked, refused } = await buildIndex({
   previous: previous?.index ?? null, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
   limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
   fetch: async (r, ident) => {
-    const pack = hashPack(await download(r.archive.at));
+    // A release whose pack cannot be fetched from a repository (an upload held by the gateway, a moved repo) is left out of this index with a warning; one bad release must not stop the whole run.
+    let pack: ReturnType<typeof hashPack>;
+    try { pack = hashPack(await download(r.archive.at)); } catch (e) { return { archive: r.archive, files: [], checksPassed: false, why: (e as Error).message }; }
     const c = runChecks(pack, { ident, rev: r.rev });
     return { archive: pack.archive, files: pack.files, checksPassed: c.errors.length === 0, why: c.errors.map((e) => e.code).join(", ") };
   },
