@@ -16,7 +16,7 @@ const previous = prevRaw && prevRaw !== "{}" ? (JSON.parse(prevRaw) as Envelope)
 if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the previous published index does not verify: stop and investigate");
 
 const state = (await (await gateway("/index-state")).json()) as State;
-const { payload, added, revoked, refused } = await buildIndex({
+const { payload, added, revoked, lifted, refused } = await buildIndex({
   previous: previous?.index ?? null, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
   limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
   fetch: async (r, ident) => {
@@ -28,5 +28,6 @@ const { payload, added, revoked, refused } = await buildIndex({
   },
 });
 writeFileSync(outPath, JSON.stringify(payload));
-console.log(`seq ${payload.seq}: ${added.length} added, ${revoked.length} revoked`);
+console.log(`seq ${payload.seq}: ${added.length} added, ${revoked.length} revoked, ${lifted.length} revocations lifted`);
+for (const l of lifted) console.log(`::notice::revocation lifted (overturned by two admins): ${l}`);
 for (const r of refused) console.log(`::warning::not signed: ${r}`);

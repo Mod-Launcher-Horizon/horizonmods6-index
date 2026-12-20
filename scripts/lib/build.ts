@@ -2,25 +2,32 @@
 // index-signing §4. Pure: downloads are passed in as a function, so the guards are tested without a network.
 import type { FileHash, IndexMod, IndexPayload, Release, Revoked } from "./canon.js";
 
+/** A revocation the gateway lifted: one admin asked, a second admin approved. */
+export type Overturned = { at: string; askedBy: string; approvedBy: string } | null;
 export type StateRelease = {
   rev: string; channel: string; builds: string[]; archive: { sha256: string; size: number; at: string }; files: { path: string; size: number }[];
-  review: Release["review"]; revoked: Revoked; withdrawn?: boolean;
+  review: Release["review"]; revoked: Revoked; withdrawn?: boolean; overturned?: Overturned;
 };
-export type State = { mods: { ident: string; revoked: Revoked; releases: StateRelease[] }[] };
+export type State = { mods: { ident: string; revoked: Revoked; overturned?: Overturned; releases: StateRelease[] }[] };
 export type Fetched = { archive: { sha256: string; size: number }; files: FileHash[]; checksPassed: boolean; why?: string };
-export type Limits = { maxNewRevocations: number; maxNewReleases: number; allowMassChange: boolean };
-export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, allowMassChange: false };
+export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted?: number; allowMassChange: boolean };
+export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, allowMassChange: false };
 export const LIFETIME_DAYS = 14;
 
 export class GuardError extends Error {}
 
 const key = (ident: string, rev: string) => `${ident}@${rev}`;
 const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+/**
+ * A signed revocation is lifted only when the gateway no longer reports it and reports instead an overturn that two different
+ * admins agreed on (one asked, another approved). The gateway merely forgetting a revocation changes nothing.
+ */
+const liftable = (now: Revoked, o: Overturned | undefined) => !now && !!o && !!o.askedBy && !!o.approvedBy && o.askedBy !== o.approvedBy;
 
 export async function buildIndex(opts: {
   previous: IndexPayload | null; state: State; now: Date; run: string; repo: string;
   fetch: (r: StateRelease, ident: string) => Promise<Fetched>; limits?: Limits;
-}): Promise<{ payload: IndexPayload; added: string[]; revoked: string[]; refused: string[] }> {
+}): Promise<{ payload: IndexPayload; added: string[]; revoked: string[]; lifted: string[]; refused: string[] }> {
   const limits = opts.limits ?? DEFAULT_LIMITS;
   const prev = new Map<string, Release>();
   const prevModRevoked = new Map<string, Revoked>();
@@ -29,7 +36,7 @@ export async function buildIndex(opts: {
     for (const r of m.releases) prev.set(key(m.ident, r.rev), r);
   }
   const seen = new Set<string>();
-  const added: string[] = [], revoked: string[] = [], refused: string[] = [];
+  const added: string[] = [], revoked: string[] = [], lifted: string[] = [], refused: string[] = [];
   const mods: IndexMod[] = [];
 
   for (const m of opts.state.mods) {
@@ -44,8 +51,10 @@ export async function buildIndex(opts: {
         // Guard 1: signed data never changes. Hashes and location come from the previous signed index, never the gateway.
         if (old.archive.sha256 !== s.archive.sha256 || old.archive.size !== s.archive.size) throw new GuardError(`${k}: the gateway reports a different archive than the signed one`);
         if (s.revoked && !old.revoked) revoked.push(k);
-        // Revocation is one-way: once signed as revoked, it stays revoked.
-        releases.push({ ...old, revoked: old.revoked ?? s.revoked, withdrawn: !!s.withdrawn });
+        // Once signed as revoked, it stays revoked, unless two admins overturned the revocation.
+        const lift = !!old.revoked && liftable(s.revoked, s.overturned);
+        if (lift) lifted.push(k);
+        releases.push({ ...old, revoked: lift ? null : old.revoked ?? s.revoked, withdrawn: !!s.withdrawn });
         continue;
       }
       if (s.revoked) continue; // revoked before it was ever signed: nothing to disable on any machine
@@ -56,7 +65,10 @@ export async function buildIndex(opts: {
       releases.push({ rev: s.rev, channel: s.channel, builds: s.builds, archive: s.archive, files: got.files, review: s.review, revoked: null, authorSig: null, withdrawn: !!s.withdrawn });
       added.push(k);
     }
-    if (releases.length || m.revoked) mods.push({ ident: m.ident, revoked: prevModRevoked.get(m.ident) ?? m.revoked, releases });
+    const before = prevModRevoked.get(m.ident) ?? null;
+    const liftMod = !!before && liftable(m.revoked, m.overturned);
+    if (liftMod) lifted.push(m.ident);
+    if (releases.length || m.revoked || (before && !liftMod)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, releases });
   }
 
   // Guard 2: entries never disappear (revoked ones included).
@@ -64,6 +76,8 @@ export async function buildIndex(opts: {
   if (missing.length) throw new GuardError(`entries missing from the gateway's state: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ", ..." : ""}`);
   // Guard 3: no mass change without a manual run.
   if (!limits.allowMassChange && revoked.length > limits.maxNewRevocations) throw new GuardError(`${revoked.length} new revocations in one run (limit ${limits.maxNewRevocations})`);
+  const maxLifted = limits.maxLifted ?? DEFAULT_LIMITS.maxLifted!;
+  if (!limits.allowMassChange && lifted.length > maxLifted) throw new GuardError(`${lifted.length} revocations lifted in one run (limit ${maxLifted})`);
   if (!limits.allowMassChange && added.length > limits.maxNewReleases) throw new GuardError(`${added.length} new releases in one run (limit ${limits.maxNewReleases})`);
 
   mods.sort((a, b) => (a.ident < b.ident ? -1 : 1));
@@ -73,5 +87,5 @@ export async function buildIndex(opts: {
     issuedAt: iso(issued), expiresAt: iso(new Date(issued.getTime() + LIFETIME_DAYS * 86_400_000)),
     source: { repo: opts.repo, run: opts.run }, mods,
   };
-  return { payload, added, revoked, refused };
+  return { payload, added, revoked, lifted, refused };
 }
