@@ -43,7 +43,7 @@ describe("buildIndex", () => {
     await expect(build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("9"))] }] }, prev)).rejects.toThrow(GuardError);
   });
 
-  it("guard 2: signed entries never disappear, and revocation is one-way", async () => {
+  it("guard 2: signed entries never disappear, and the gateway forgetting a revocation does not lift it", async () => {
     const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", h("b"))] }] })).payload;
     await expect(build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] }, prev)).rejects.toThrow(/missing/);
     const revoked = { at: "2026-12-17T11:00:00Z", reason: "malware" };
@@ -77,5 +77,42 @@ describe("buildIndex", () => {
     expect(off.mods[0]!.releases[0]!.withdrawn).toBe(true);
     const back = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] }, off)).payload;
     expect(back.mods[0]!.releases[0]!.withdrawn).toBe(false);
+  });
+
+  it("lifts a signed revocation only when two different admins overturned it, and counts the lifts", async () => {
+    const revoked = { at: "2026-12-17T11:00:00Z", reason: "malware" };
+    const overturned = { at: "2026-12-18T09:00:00Z", askedBy: "chief", approvedBy: "boss" };
+    const first = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", h("b"))] }, { ident: "c/d", revoked: null, releases: [rel("1.0.0", h("c"))] }] })).payload;
+    const signed = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", h("b"), { revoked })] }, { ident: "c/d", revoked, releases: [rel("1.0.0", h("c"))] }] }, first)).payload;
+    expect(signed.mods.map((m) => m.revoked)).toEqual([null, revoked]);
+    expect(signed.mods[0]!.releases[1]!.revoked).toEqual(revoked);
+
+    // One admin alone (asked and approved by the same handle), or no approver: still revoked.
+    for (const bad of [{ ...overturned, approvedBy: "chief" }, { ...overturned, approvedBy: "" }]) {
+      const r = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", h("b"), { overturned: bad })] }, { ident: "c/d", revoked: null, overturned: bad, releases: [rel("1.0.0", h("c"))] }] }, signed);
+      expect(r.lifted).toEqual([]);
+      expect(r.payload.mods[0]!.releases[1]!.revoked).toEqual(revoked);
+      expect(r.payload.mods[1]!.revoked).toEqual(revoked);
+    }
+    // Reported as revoked again: the revocation stays, whatever the overturn says.
+    expect((await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", h("b"), { revoked, overturned })] }, { ident: "c/d", revoked, overturned, releases: [rel("1.0.0", h("c"))] }] }, signed)).lifted).toEqual([]);
+
+    // Two admins: lifted, the release and the mod are signed as not revoked, and nothing else changes.
+    const r = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", h("b"), { overturned })] }, { ident: "c/d", revoked: null, overturned, releases: [rel("1.0.0", h("c"))] }] }, signed);
+    expect(r.lifted).toEqual(["a/b@1.1.0", "c/d"]);
+    expect(r.payload.mods[0]!.releases[1]).toEqual({ ...signed.mods[0]!.releases[1], revoked: null });
+    expect(r.payload.mods[1]).toEqual({ ...signed.mods[1], revoked: null });
+    // A lifted release can be revoked again later.
+    const again = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", h("b"), { revoked })] }, { ident: "c/d", revoked: null, releases: [rel("1.0.0", h("c"))] }] }, r.payload);
+    expect(again.revoked).toEqual(["a/b@1.1.0"]);
+  });
+
+  it("guard 3 covers lifts too: more than the limit in one run needs a manual run", async () => {
+    const revoked = { at: "2026-12-17T11:00:00Z", reason: "broken" };
+    const overturned = { at: "2026-12-18T09:00:00Z", askedBy: "chief", approvedBy: "boss" };
+    const mods = (o: object) => Array.from({ length: 6 }, (_, i) => ({ ident: `a/m${i}`, revoked: null, releases: [rel("1.0.0", h(String(i)), o)] }));
+    const signed = (await build({ mods: mods({ revoked }) }, (await build({ mods: mods({}) })).payload, fetchOk, true)).payload;
+    await expect(build({ mods: mods({ overturned }) }, signed)).rejects.toThrow(/6 revocations lifted/);
+    expect((await build({ mods: mods({ overturned }) }, signed, fetchOk, true)).lifted).toHaveLength(6);
   });
 });
