@@ -8,7 +8,7 @@ export type StateRelease = {
   rev: string; channel: string; builds: string[]; archive: { sha256: string; size: number; at: string }; files: { path: string; size: number }[];
   review: Release["review"]; revoked: Revoked; withdrawn?: boolean; overturned?: Overturned;
 };
-export type State = { mods: { ident: string; revoked: Revoked; overturned?: Overturned; releases: StateRelease[] }[] };
+export type State = { mods: { ident: string; revoked: Revoked; overturned?: Overturned; adult?: boolean; releases: StateRelease[] }[] };
 export type Fetched = { archive: { sha256: string; size: number }; files: FileHash[]; checksPassed: boolean; why?: string };
 export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted?: number; allowMassChange: boolean };
 export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, allowMassChange: false };
@@ -71,7 +71,7 @@ export async function buildIndex(opts: {
     const before = prevModRevoked.get(m.ident) ?? null;
     const liftMod = !!before && liftable(m.revoked, m.overturned, before);
     if (liftMod) lifted.push(m.ident);
-    if (releases.length || m.revoked || (before && !liftMod)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, releases });
+    if (releases.length || m.revoked || (before && !liftMod)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, ...(m.adult === true ? { adult: true as const } : {}), releases });
   }
 
   // Guard 2: entries never disappear (revoked ones included).
