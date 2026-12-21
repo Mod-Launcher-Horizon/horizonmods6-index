@@ -7,11 +7,16 @@ export function canonicalJson(value: unknown): string {
     const o = value as Record<string, unknown>;
     const parts = Object.keys(o)
       .filter((k) => o[k] !== undefined)
+      // JS sorts by UTF-16 units and the launcher by UTF-8 bytes: the same order only for ASCII, which every field name is.
+      .map((k) => { if (!/^[\x20-\x7e]+$/.test(k)) throw new TypeError(`field name ${JSON.stringify(k)} is not plain ASCII`); return k; })
       .sort()
       .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`);
     return `{${parts.join(",")}}`;
   }
   if (typeof value === "number" && !Number.isSafeInteger(value)) throw new TypeError("index payloads hold integers only");
+  // A lone surrogate is written as \udXXX here but refused by the launcher's JSON parser: one such string, copied into every
+  // later index, would make every index unreadable to launchers.
+  if (typeof value === "string" && /\p{Cs}/u.test(value)) throw new TypeError("a string holds a lone surrogate");
   const s = JSON.stringify(value);
   if (s === undefined) throw new TypeError("value is not representable in JSON");
   return s;
