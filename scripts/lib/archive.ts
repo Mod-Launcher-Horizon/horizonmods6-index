@@ -30,8 +30,25 @@ export async function download(at: string, max = MAX_PACK): Promise<Uint8Array> 
 
 export type Hashed = { archive: { sha256: string; size: number }; files: { path: string; sha256: string; size: number }[]; entries: Record<string, Uint8Array> };
 
-export function hashPack(bytes: Uint8Array): Hashed {
-  const entries = unzipSync(bytes, { filter: (f) => !f.name.endsWith("/") });
+/** The limits the gateway applies when a pack is uploaded (gateway src/intake.ts PACK_LIMITS): no accepted pack goes past them. */
+export const PACK_LIMITS = { entries: 10_000, unpackedBytes: 4 * 1024 ** 3, entryBytes: 2 * 1024 ** 3, ratio: 200, ratioFloor: 1024 * 1024 };
+
+/**
+ * fflate gives every entry a buffer of its declared size before inflating into it (a smaller real size is only cut short), so
+ * judging the declared sizes before each entry is opened keeps a zip bomb from taking the runner's memory.
+ */
+export function hashPack(bytes: Uint8Array, limits = PACK_LIMITS): Hashed {
+  let count = 0, total = 0;
+  const entries = unzipSync(bytes, {
+    filter: (f) => {
+      if (++count > limits.entries) throw new Error(`the pack has more than ${limits.entries} entries`);
+      total += f.originalSize;
+      if (f.originalSize > limits.entryBytes) throw new Error(`${f.name} is larger than ${limits.entryBytes} bytes when unpacked`);
+      if (total > limits.unpackedBytes) throw new Error(`the pack is larger than ${limits.unpackedBytes} bytes when unpacked`);
+      if (f.originalSize > limits.ratioFloor && f.originalSize / Math.max(f.size, 1) > limits.ratio) throw new Error(`${f.name} is compressed too far (a zip bomb?)`);
+      return !f.name.endsWith("/");
+    },
+  });
   const files = Object.entries(entries)
     .map(([path, b]) => ({ path, sha256: sha256(b), size: b.byteLength }))
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
