@@ -8,7 +8,7 @@ const dll = enc("MZ fake");
 function v2(over: Record<string, unknown> = {}) {
   return {
     schema: 2, ident: "nova/dusk", title: "Dusk", rev: "1.0.0", blurb: "Lighting by Nova Ridge.", credits: [{ who: "Nova Ridge", role: "author" }], licence: "MIT",
-    class: "plugin", target: { game: "gta6", builds: ["1.0.2.1"] }, place: [{ src: "native/", dest: "game:/horizon/plugins/dusk/" }],
+    class: "plugin", target: { game: "horizon", builds: ["1.0.2.1"] }, place: [{ src: "native/", dest: "game:/horizon/plugins/dusk/" }],
     entry: [{ file: "native/dusk.dll", kind: "pulse" }], permissions: ["hook"],
     source: { repo: "https://github.com/nova/dusk", commit: "c".repeat(40), build: { toolchain: "msvc", command: "build", reproducible: false, attestation: "github", workflow: ".github/workflows/release.yml", outputs: [{ file: "native/dusk.dll", sha256: sha256(dll) }] } },
     ...over,
