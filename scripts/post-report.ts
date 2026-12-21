@@ -1,9 +1,9 @@
 // check-release.yml, last step: merge the attestation and antivirus results into report.json and send it to the gateway.
-// Usage: tsx scripts/post-report.ts <attestation: ok|failed|none> <clamav: clean|found|error>
+// Usage: tsx scripts/post-report.ts <attestation: ok|failed|none|error> <clamav: clean|found|error>
 import { readFileSync } from "node:fs";
 import { gateway } from "./lib/gateway.js";
 
-const [, , attestation = "none", clamav = "error"] = process.argv;
+const [, , attestation = "error", clamav = "error"] = process.argv;
 const versionId = process.env.VERSION_ID!;
 const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`;
 let report: { errors: unknown[]; flags: unknown[] } & Record<string, unknown>;
@@ -15,6 +15,8 @@ try {
   process.exit(0);
 }
 if (attestation === "failed") report.errors.push({ code: "attestation", message: "a build output's GitHub attestation did not verify" });
+// Anything but a clear answer (the step crashed or never ran) is not a pass.
+if (attestation !== "ok" && attestation !== "none" && attestation !== "failed") report.errors.push({ code: "attestation_unchecked", message: "the build attestations could not be checked; re-run the check" });
 if (clamav === "found") report.errors.push({ code: "antivirus", message: "ClamAV detected something in the pack" });
 if (clamav === "error") report.flags.push({ code: "antivirus_unavailable", message: "the ClamAV scan did not run; scan by hand" });
 const status = report.errors.length ? "failed" : "passed";

@@ -49,9 +49,16 @@ export function runChecks(pack: Hashed, expect: { ident: string; rev: string }):
     const f = pack.files.find((x) => x.path === o.file);
     if (!f) errors.push({ code: "output_missing", message: "a build output is not in the archive", path: o.file });
     else if (f.sha256 !== o.sha256) errors.push({ code: "output_hash", message: "the file differs from the build output's sha256", path: o.file });
-    else if (build?.attestation === "github" && m.source) attest.push({ file: o.file, sha256: o.sha256, workflow: build.workflow ?? "", repo: m.source.repo });
+    else if (build?.attestation === "github" && m.source) {
+      // These go to `gh attestation verify` on the runner: only a plain GitHub repository and workflow file name.
+      if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(m.source.repo) || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(build.workflow ?? "")) {
+        errors.push({ code: "attestation_source", message: "a GitHub attestation needs source.repo as https://github.com/owner/repo and build.workflow as .github/workflows/<name>.yml", path: o.file });
+      } else attest.push({ file: o.file, sha256: o.sha256, workflow: build.workflow!, repo: m.source.repo });
+    }
   }
-  if (build && !build.attestation) flags.push({ code: "needs_rebuild", message: "reproducible build without an attestation: a reviewer rebuilds it and compares the hashes" });
+  // Only GitHub attestations are verified here. Anything else (none, or "slsa", which nothing checks yet) is treated alike:
+  // a reviewer rebuilds it and compares the hashes.
+  if (build && build.attestation !== "github") flags.push({ code: "needs_rebuild", message: build.attestation ? `a "${build.attestation}" attestation is not verified here: a reviewer rebuilds it and compares the hashes` : "reproducible build without an attestation: a reviewer rebuilds it and compares the hashes" });
   return { errors, flags, attest };
 }
 
