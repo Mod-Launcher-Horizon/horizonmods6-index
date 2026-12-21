@@ -51,9 +51,13 @@ export const SIGNER_ISSUER = "https://token.actions.githubusercontent.com";
 export type IndexPayload = { kind: "horizon.index"; schema: 1; seq: number; issuedAt: string; expiresAt: string; source: { repo: string; run: string }; mods: IndexMod[] };
 export type Revoked = { at: string; reason: string; ref?: string } | null;
 export type FileHash = { path: string; sha256: string; size: number };
+/** Every file of a release as one hash: sha256 of the canonical JSON of its files (path, sha256, size), sorted by path as UTF-8 bytes. */
+export type FileList = { count: number; sha256: string };
 export type Release = {
   rev: string; channel: string; builds: string[]; archive: { sha256: string; size: number; at: string }; files: FileHash[];
   review: { approvedBy: string | null; approvedAt: string; checkRun: string | null } | null; revoked: Revoked; authorSig: null;
+  /** For a release with many files: all of them as one hash. `files` then lists only its code. */
+  allFiles?: FileList;
   /** Yanked or its mod deleted: not offered any more, installed copies keep working. Can change both ways; revoked cannot. */
   withdrawn?: boolean;
 };

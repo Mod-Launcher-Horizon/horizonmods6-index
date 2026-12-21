@@ -21,6 +21,8 @@ Any of these fails the run, and the previous index stays live:
 3. No mass change: more than 5 new revocations or 20 new releases in one run needs a manual run with
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
 A new release whose download differs from what was reviewed, or whose checks now fail, is left out (a warning), not signed.
+A release with more than 100 files is listed by its code files and one hash over the whole list (`allFiles`): every launcher
+downloads the index, and entries never leave it. Launchers older than that field refuse such a release instead of installing it.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 
 ## Key custody

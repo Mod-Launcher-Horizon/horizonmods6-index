@@ -1,6 +1,8 @@
 // Builds the next index payload from the gateway's state and the previous signed index, with the guards from
 // index-signing §4. Pure: downloads are passed in as a function, so the guards are tested without a network.
-import type { FileHash, IndexMod, IndexPayload, Release, Revoked } from "./canon.js";
+import { createHash } from "node:crypto";
+import { canonicalJson } from "./canon.js";
+import type { FileHash, FileList, IndexMod, IndexPayload, Release, Revoked } from "./canon.js";
 
 /** A revocation the gateway lifted: one admin asked, a second admin approved. */
 export type Overturned = { at: string; askedBy: string; approvedBy: string } | null;
@@ -14,7 +16,23 @@ export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLif
 export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, allowMassChange: false };
 export const LIFETIME_DAYS = 14;
 
+/** Releases with more files than this are listed by one hash: every launcher downloads the whole index, and entries never leave it. */
+export const MANY_FILES = 100;
+
 export class GuardError extends Error {}
+
+/** What the launcher treats as code by its name (is_native_code in its core/index.rs); it looks these up one by one. */
+const isCode = (path: string) => /\.(dll|asi|exe)$/i.test(path);
+
+export function listSha256(files: FileHash[]): string {
+  const sorted = files.map(({ path, sha256, size }) => ({ path, sha256, size })).sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+  return createHash("sha256").update(canonicalJson(sorted)).digest("hex");
+}
+
+/** How a new release lists its files: each one, or with many its code and one hash over all of them. */
+export function listed(files: FileHash[]): { files: FileHash[]; allFiles?: FileList } {
+  return files.length <= MANY_FILES ? { files } : { files: files.filter((f) => isCode(f.path)), allFiles: { count: files.length, sha256: listSha256(files) } };
+}
 
 const key = (ident: string, rev: string) => `${ident}@${rev}`;
 const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -65,7 +83,7 @@ export async function buildIndex(opts: {
       const got = await opts.fetch(s, m.ident);
       if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${k}: downloaded archive differs from the one reviewed`); continue; }
       if (!got.checksPassed) { refused.push(`${k}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
-      releases.push({ rev: s.rev, channel: s.channel, builds: s.builds, archive: s.archive, files: got.files, review: s.review, revoked: null, authorSig: null, withdrawn: !!s.withdrawn });
+      releases.push({ rev: s.rev, channel: s.channel, builds: s.builds, archive: s.archive, ...listed(got.files), review: s.review, revoked: null, authorSig: null, withdrawn: !!s.withdrawn });
       added.push(k);
     }
     const before = prevModRevoked.get(m.ident) ?? null;
