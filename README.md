@@ -20,6 +20,8 @@ Any of these fails the run, and the previous index stays live:
 2. Signed entries never disappear; a revocation, once signed, stays.
 3. No mass change: more than 5 new revocations or 20 new releases in one run needs a manual run with
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
+   Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
+   what is waiting and what to do; until then nothing reaches players, not even other revocations.
 A new release whose download differs from what was reviewed, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 

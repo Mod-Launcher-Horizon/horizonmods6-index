@@ -1,10 +1,10 @@
 // sign-index.yml, build job: no key here. Reads the gateway's state, verifies the previous signed index, downloads and
 // re-checks every new release, applies the guards, and writes payload.json for the sign job.
 // Usage: tsx scripts/build-index.ts previous.json payload.json
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { download, hashPack } from "./lib/archive.js";
 import { type Envelope, verifyEnvelope } from "./lib/canon.js";
-import { DEFAULT_LIMITS, buildIndex, type State } from "./lib/build.js";
+import { DEFAULT_LIMITS, GuardError, buildIndex, guardReport, type State } from "./lib/build.js";
 import { runChecks } from "./lib/checks.js";
 import { gateway } from "./lib/gateway.js";
 
@@ -26,6 +26,12 @@ const { payload, added, revoked, lifted, refused } = await buildIndex({
     const c = runChecks(pack, { ident, rev: r.rev });
     return { archive: pack.archive, files: pack.files, checksPassed: c.errors.length === 0, why: c.errors.map((e) => e.code).join(", ") };
   },
+}).catch((e: unknown) => {
+  if (!(e instanceof GuardError)) throw e;
+  const r = guardReport(e);
+  console.log(`::error title=${r.title.replace(/:/g, "%3A").replace(/,/g, "%2C")}::${r.text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## ${r.title}\n\n${r.text}\n`);
+  process.exit(1);
 });
 writeFileSync(outPath, JSON.stringify(payload));
 console.log(`seq ${payload.seq}: ${added.length} added, ${revoked.length} revoked, ${lifted.length} revocations lifted`);
