@@ -1,13 +1,24 @@
 // sign-index.yml, sign job: signs keyless. No key exists: Sigstore issues a short-lived certificate for this workflow's
 // own identity (sign-index.yml on main; the job needs `permissions: id-token: write`) and records the signature in the
-// public Rekor log. Reads nothing untrusted but the payload it checks.
-// Usage: tsx scripts/sign-index.ts payload.json index.json
+// public Rekor log. Reads nothing untrusted but the payload it checks: before signing, it checks the payload against the
+// previous signed index itself (successor.ts), because the build job that wrote it handled untrusted packs.
+// Usage: tsx scripts/sign-index.ts previous.json payload.json index.json
 import { readFileSync, writeFileSync } from "node:fs";
 import { sign } from "sigstore";
-import { canonicalJson } from "./lib/canon.js";
+import { canonicalJson, type Envelope, verifyEnvelope } from "./lib/canon.js";
+import { DEFAULT_LIMITS } from "./lib/build.js";
+import { checkSuccessor } from "./lib/successor.js";
 
-const [, , inPath = "payload.json", outPath = "index.json"] = process.argv;
+const [, , prevPath = "previous.json", inPath = "payload.json", outPath = "index.json"] = process.argv;
+const keys = JSON.parse(readFileSync("keys/index-public.json", "utf8")) as Record<string, string>;
+const prevRaw = readFileSync(prevPath, "utf8").trim();
+const previous = prevRaw && prevRaw !== "{}" ? (JSON.parse(prevRaw) as Envelope) : null;
+if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the previous signed index does not verify: stop and investigate");
 const index = JSON.parse(readFileSync(inPath, "utf8"));
-if (index.kind !== "horizon.index" || index.schema !== 1 || !Number.isSafeInteger(index.seq)) throw new Error("not an index payload");
+checkSuccessor(previous?.index ?? null, index, {
+  limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
+  freshStart: process.env.FRESH_START === "true",
+  run: process.env.GITHUB_RUN_ID,
+});
 const bundle = await sign(Buffer.from(canonicalJson(index)));
 writeFileSync(outPath, JSON.stringify({ index, bundle }));

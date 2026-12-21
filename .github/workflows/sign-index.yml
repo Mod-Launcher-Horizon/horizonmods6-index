@@ -1,6 +1,7 @@
 # Started by the gateway after an approval or a revocation, and daily so expiresAt stays fresh.
-# Three jobs: build (downloads untrusted packs), sign (in the protected index-signing environment, limited to main),
-# publish (commits to the published branch and sends the envelope to the gateway).
+# Jobs: state (reads the gateway), build (downloads untrusted packs; no OIDC token, so it cannot sign or reach the gateway),
+# sign (index-signing environment; checks the payload against the previous index itself), publish (sends it to the gateway)
+# and mirror (commits it to the published branch). Nothing here restores a package cache another workflow could have written.
 # Signing is keyless: no secret exists anywhere. The sign job proves its identity (this workflow, on main) to Sigstore
 # through its GitHub OIDC token, and launchers pin exactly that identity. That proves which workflow signed, not that
 # anyone approved: branch protection on main (2 reviews, code owners) is what makes this workflow trustworthy.
@@ -10,54 +11,111 @@ on:
     inputs:
       reason:            { type: string, required: false }
       allow_mass_change: { type: boolean, default: false }   # only for a deliberate manual run by a maintainer (guard 3)
+      fresh_start:       { type: boolean, default: false }   # only when the gateway holds no index at all: starts again at seq 1
   schedule: [{ cron: "17 3 * * *" }]
 permissions: { contents: read }
 concurrency: { group: sign-index, cancel-in-progress: false }   # one at a time: seq stays strictly increasing
+env:
+  # A maintainer's own manual run, first attempt: a re-run keeps the first actor and would lift the guards again.
+  MAINTAINER_RUN: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && contains(fromJSON(vars.INDEX_MAINTAINERS || '[]'), github.triggering_actor) }}
 jobs:
-  build:
+  state:
+    # The previous index and the gateway's state. Reaches the gateway with this run's OIDC token; handles nothing untrusted.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions: { contents: read, id-token: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { submodules: recursive, fetch-depth: 0, persist-credentials: false }
-      - run: git fetch origin published && git show origin/published:index.json > previous.json || echo '{}' > previous.json
+        with: { submodules: recursive, persist-credentials: false }
+      - name: Only a first attempt, only the current main
+        env: { SHA: "${{ github.sha }}", ATTEMPT: "${{ github.run_attempt }}" }
+        run: |
+          [ "$ATTEMPT" = "1" ] || { echo "::error::a re-run signs with an older run's code and inputs: start a new run instead"; exit 1; }
+          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          [ "$head" = "$SHA" ] || { echo "::error::this run is not on the current main ($head): start a new run"; exit 1; }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24, cache: pnpm }
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tsx scripts/fetch-state.ts previous.json state.json
+        env:
+          GATEWAY: ${{ vars.GATEWAY }}
+          FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: state, path: "previous.json\nstate.json" }
+  build:
+    # Downloads and unpacks untrusted packs, so it gets no OIDC token: it can neither sign nor call the gateway.
+    needs: state
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { submodules: recursive, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: state }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
       - run: pnpm tsx scripts/build-index.ts previous.json payload.json
         env:
-          GATEWAY: ${{ vars.GATEWAY }}
-          # Honoured only for a maintainer's own run: a leaked dispatch token cannot lift the guards.
-          ALLOW_MASS_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_mass_change && contains(fromJSON(vars.INDEX_MAINTAINERS || '[]'), github.actor) }}
+          STATE_FILE: state.json
+          ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: payload, path: payload.json }
   sign:
-    needs: build
+    needs: [state, build]
     runs-on: ubuntu-latest
     environment: index-signing
     permissions: { contents: read, id-token: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
+      - name: Only a first attempt, only the current main
+        env: { SHA: "${{ github.sha }}", ATTEMPT: "${{ github.run_attempt }}" }
+        run: |
+          [ "$ATTEMPT" = "1" ] || { echo "::error::a re-run signs with an older run's code and inputs: start a new run instead"; exit 1; }
+          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          [ "$head" = "$SHA" ] || { echo "::error::this run is not on the current main ($head): start a new run"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: state }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: payload }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24, cache: pnpm }
+        with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tsx scripts/sign-index.ts payload.json index.json
+      - run: pnpm tsx scripts/sign-index.ts previous.json payload.json index.json
+        env:
+          ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
+          FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}
       - run: pnpm tsx scripts/verify-index.ts index.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: signed, path: index.json }
   publish:
+    # The gateway first: it is what launchers read, and the next run builds on what it holds.
     needs: sign
     runs-on: ubuntu-latest
-    permissions: { contents: write, id-token: write }
+    permissions: { contents: read, id-token: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { submodules: recursive }
+        with: { submodules: recursive, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: signed, path: signed }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tsx scripts/post-index.ts signed/index.json
+        env: { GATEWAY: "${{ vars.GATEWAY }}" }
+  mirror:
+    # A public copy on the published branch. The only job with a write token, and it installs and runs nothing.
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: signed, path: signed }
       - name: Commit to the published branch
@@ -67,9 +125,3 @@ jobs:
           cp signed/index.json pub/index.json && cd pub
           git config user.name "horizon-index[bot]" && git config user.email "index-bot@users.noreply.github.com"
           git add index.json && git commit -m "index seq $(jq .index.seq index.json): ${REASON:-scheduled}" && git push origin HEAD:published
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24, cache: pnpm }
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm tsx scripts/post-index.ts signed/index.json
-        env: { GATEWAY: "${{ vars.GATEWAY }}" }
