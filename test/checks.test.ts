@@ -31,6 +31,14 @@ describe("release checks", () => {
     expect(codes(pack(v2()), "nova/other")).toEqual(["ident_mismatch"]);
     expect(codes(pack(v2({ licence: "CC-BY-4.0" })))).toEqual(["code_licence"]);
   });
+  it("fail on file names and place targets Windows cannot store, which the launcher would refuse", () => {
+    const codes = (p: ReturnType<typeof pack>) => runChecks(p, { ident: "nova/dusk", rev: "1.0.0" }).errors.map((e) => e.code);
+    expect(codes(pack(v2(), { "files/aux.txt": enc("x") }))).toEqual(["unsafe_path"]);
+    expect(codes(pack(v2(), { "files/a:b.txt": enc("x") }))).toEqual(["unsafe_path"]);
+    expect(codes(pack(v2(), { "files/notes.": enc("x") }))).toEqual(["unsafe_path"]);
+    expect(codes(pack(v2({ place: [{ src: "native/", dest: "game:/horizon/plugins/dusk./" }] })))).toContain("schema");
+    expect(codes(pack(v2(), { "files/auxiliary.txt": enc("x") }))).toEqual([]);
+  });
   it("flag schema 1 packs with code and review notes for the reviewer", () => {
     const { schema: _s, source: _src, permissions: _p, ...v1 } = v2();
     expect(runChecks(pack(v1), { ident: "nova/dusk", rev: "1.0.0" }).flags.map((f) => f.code)).toEqual(["no_source_v1"]);
