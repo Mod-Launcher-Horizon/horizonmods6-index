@@ -12,6 +12,8 @@ on:
       commit:     { type: string, required: true }
       path:       { type: string, required: true }
       sha256:     { type: string, required: true }
+      # The gateway's id for this run, sent back with every report so only the run started last counts. Optional: older gateways send none.
+      nonce:      { type: string, required: false }
 permissions: { contents: read }
 concurrency: { group: "check-${{ inputs.version_id }}", cancel-in-progress: true }
 jobs:
@@ -20,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { contents: read, id-token: write }
-    env: { VERSION_ID: "${{ inputs.version_id }}", GATEWAY: "${{ vars.GATEWAY }}" }
+    env: { VERSION_ID: "${{ inputs.version_id }}", GATEWAY: "${{ vars.GATEWAY }}", NONCE: "${{ inputs.nonce }}", SHA256: "${{ inputs.sha256 }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -30,7 +32,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Tell the gateway the run started
         run: |
-          pnpm tsx -e "import('./scripts/lib/gateway.ts').then(g => g.gateway('/checks/' + process.env.VERSION_ID, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'running', runUrl: process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + process.env.GITHUB_RUN_ID }) }))"
+          pnpm tsx -e "import('./scripts/lib/gateway.ts').then(g => g.gateway('/checks/' + process.env.VERSION_ID, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'running', runUrl: process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + process.env.GITHUB_RUN_ID, nonce: process.env.NONCE || undefined, sha256: process.env.SHA256 }) }))"
   scan:
     # Downloads, unpacks and scans the untrusted pack: no OIDC token (it cannot speak for this run to the gateway) and no
     # package cache (nothing it does can reach another workflow's install).
@@ -102,6 +104,8 @@ jobs:
     env:
       VERSION_ID: ${{ inputs.version_id }}
       GATEWAY: ${{ vars.GATEWAY }}
+      NONCE: ${{ inputs.nonce }}
+      SHA256: ${{ inputs.sha256 }}
       ATTEST: ${{ needs.scan.outputs.attest || 'error' }}
       CLAMAV: ${{ needs.scan.outputs.clamav || 'error' }}
     steps:
