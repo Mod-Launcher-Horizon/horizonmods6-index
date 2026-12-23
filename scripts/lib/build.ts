@@ -10,8 +10,8 @@ export type StateRelease = {
 };
 export type State = { mods: { ident: string; revoked: Revoked; overturned?: Overturned; adult?: boolean; releases: StateRelease[] }[] };
 export type Fetched = { archive: { sha256: string; size: number }; files: FileHash[]; checksPassed: boolean; why?: string };
-export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted?: number; allowMassChange: boolean };
-export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, allowMassChange: false };
+export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted?: number; maxMarkChanges?: number; allowMassChange: boolean };
+export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: false };
 export const LIFETIME_DAYS = 14;
 
 export class GuardError extends Error {}
@@ -22,14 +22,17 @@ export class MassChangeError extends GuardError {
 
 /** What the run's page tells the maintainers when a guard stopped it: until somebody acts, no approval and no revocation reaches players. */
 export function guardReport(e: GuardError): { title: string; text: string } {
+  // In a code block: these names come from the gateway and the page renders markdown.
   const waiting = "Nothing was signed. Until this is solved, no approval and no revocation reaches players, and every later run stops the same way.";
   if (!(e instanceof MassChangeError)) return { title: "The index was not updated: a guard stopped it", text: `${waiting}\n\n${e.message}\n\nThis guard can't be switched off: signed data changed or is missing. Find out why before anything else.` };
   return {
     title: `The index was not updated: ${e.message}`,
-    text: `${waiting}\n\nCheck in the admin panel (History) that people really decided all of these:\n${e.entries.map((x) => `- ${x}`).join("\n")}\n\nIf they did, start sign-index by hand (Actions, sign-index, Run workflow) with allow_mass_change ticked. That works only for the people in the INDEX_MAINTAINERS variable. If they did not, somebody may have taken over the gateway: leave the index as it is.`,
+    text: `${waiting}\n\nCheck in the admin panel (History) that people really decided all of these:\n\n\`\`\`text\n${e.entries.map((x) => `- ${shown(x)}\n`).join("")}\`\`\`\n\nIf they did, start sign-index by hand (Actions, sign-index, Run workflow) with allow_mass_change ticked. That works only for the people in the INDEX_MAINTAINERS variable. If they did not, somebody may have taken over the gateway: leave the index as it is.`,
   };
 }
 
+/** A mod or release name as it may be shown to a maintainer. The gateway chose it, and guard 3 is there for one somebody took over. */
+const shown = (x: string) => (/^[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}(@[0-9A-Za-z.+-]{1,64})?$/.test(x) ? x : `<invalid name, ${x.length} characters>`);
 const key = (ident: string, rev: string) => `${ident}@${rev}`;
 const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
 /**
@@ -48,12 +51,14 @@ export async function buildIndex(opts: {
   const limits = opts.limits ?? DEFAULT_LIMITS;
   const prev = new Map<string, Release>();
   const prevModRevoked = new Map<string, Revoked>();
+  const prevAdult = new Map<string, boolean>();
   for (const m of opts.previous?.mods ?? []) {
     prevModRevoked.set(m.ident, m.revoked);
+    prevAdult.set(m.ident, !!m.adult);
     for (const r of m.releases) prev.set(key(m.ident, r.rev), r);
   }
   const seen = new Set<string>();
-  const added: string[] = [], revoked: string[] = [], lifted: string[] = [], refused: string[] = [];
+  const added: string[] = [], revoked: string[] = [], lifted: string[] = [], refused: string[] = [], marks: string[] = [];
   const mods: IndexMod[] = [];
 
   for (const m of opts.state.mods) {
@@ -75,27 +80,30 @@ export async function buildIndex(opts: {
         continue;
       }
       if (s.revoked) continue; // revoked before it was ever signed: nothing to disable on any machine
-      if (!s.review) { refused.push(`${k}: no approval recorded`); continue; }
+      if (!s.review) { refused.push(`${shown(k)}: no approval recorded`); continue; }
       const got = await opts.fetch(s, m.ident);
-      if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${k}: downloaded archive differs from the one reviewed`); continue; }
-      if (!got.checksPassed) { refused.push(`${k}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
+      if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${shown(k)}: downloaded archive differs from the one reviewed`); continue; }
+      if (!got.checksPassed) { refused.push(`${shown(k)}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
       releases.push({ rev: s.rev, channel: s.channel, builds: s.builds, archive: s.archive, files: got.files, review: s.review, revoked: null, authorSig: null, withdrawn: !!s.withdrawn });
       added.push(k);
     }
     const before = prevModRevoked.get(m.ident) ?? null;
     const liftMod = !!before && liftable(m.revoked, m.overturned, before);
     if (liftMod) lifted.push(m.ident);
+    if (prevAdult.has(m.ident) && prevAdult.get(m.ident) !== (m.adult === true)) marks.push(m.ident);
     // A mod once signed stays listed, or the next index is refused as one that lost an entry.
     if (releases.length || m.revoked || prevModRevoked.has(m.ident)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, ...(m.adult === true ? { adult: true as const } : {}), releases });
   }
 
   // Guard 2: entries never disappear (revoked ones included).
   const missing = [...prev.keys()].filter((k) => !seen.has(k));
-  if (missing.length) throw new GuardError(`entries missing from the gateway's state: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ", ..." : ""}`);
+  if (missing.length) throw new GuardError(`entries missing from the gateway's state: ${missing.slice(0, 5).map(shown).join(", ")}${missing.length > 5 ? ", ..." : ""}`);
   // Guard 3: no mass change without a manual run.
   if (!limits.allowMassChange && revoked.length > limits.maxNewRevocations) throw new MassChangeError("new revocations", revoked, limits.maxNewRevocations);
   const maxLifted = limits.maxLifted ?? DEFAULT_LIMITS.maxLifted!;
   if (!limits.allowMassChange && lifted.length > maxLifted) throw new MassChangeError("revocations lifted", lifted, maxLifted);
+  const maxMarks = limits.maxMarkChanges ?? DEFAULT_LIMITS.maxMarkChanges!;
+  if (!limits.allowMassChange && marks.length > maxMarks) throw new MassChangeError("18+ mark changes", marks, maxMarks);
   if (!limits.allowMassChange && added.length > limits.maxNewReleases) throw new MassChangeError("new releases", added, limits.maxNewReleases);
 
   mods.sort((a, b) => (a.ident < b.ident ? -1 : 1));

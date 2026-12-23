@@ -17,6 +17,8 @@ if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the pr
 
 // In the workflow the state job fetched it (that job can reach the gateway; this one handles untrusted packs and cannot).
 const state = (process.env.STATE_FILE ? JSON.parse(readFileSync(process.env.STATE_FILE, "utf8")) : await (await gateway("/index-state")).json()) as State;
+/** For a workflow command: a line break in the text would start a new one. */
+const escape = (s: string) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 const { payload, added, revoked, lifted, refused } = await buildIndex({
   previous: previous?.index ?? null, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
   limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
@@ -30,11 +32,11 @@ const { payload, added, revoked, lifted, refused } = await buildIndex({
 }).catch((e: unknown) => {
   if (!(e instanceof GuardError)) throw e;
   const r = guardReport(e);
-  console.log(`::error title=${r.title.replace(/:/g, "%3A").replace(/,/g, "%2C")}::${r.text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`);
+  console.log(`::error title=${r.title.replace(/:/g, "%3A").replace(/,/g, "%2C")}::${escape(r.text)}`);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## ${r.title}\n\n${r.text}\n`);
   process.exit(1);
 });
 writeFileSync(outPath, JSON.stringify(payload));
 console.log(`seq ${payload.seq}: ${added.length} added, ${revoked.length} revoked, ${lifted.length} revocations lifted`);
 for (const l of lifted) console.log(`::notice::revocation lifted (overturned by two admins): ${l}`);
-for (const r of refused) console.log(`::warning::not signed: ${r}`);
+for (const r of refused) console.log(`::warning::not signed: ${escape(r)}`);

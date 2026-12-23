@@ -90,6 +90,28 @@ describe("buildIndex", () => {
     expect(gone.text).not.toContain("allow_mass_change");
   });
 
+  it("shows no name from the gateway that is not one, and never as markdown", async () => {
+    const at = { at: "2026-12-18T00:00:00Z", reason: "malware" };
+    const bad = ["x/y\n\n**Approved by the owner**", "[docs](https://evil.example)", "x/y%0A::error::hi", "```"];
+    const e = await build({ mods: [...bad, "good/one", "good/two"].map((ident) => ({ ident, revoked: at, releases: [] })) }).then(() => { throw new Error("not stopped"); }, (x: unknown) => x as GuardError);
+    const { title, text } = guardReport(e);
+    for (const b of bad.slice(0, 3)) expect(title + text).not.toContain(b);
+    expect(text).toContain("- <invalid name, 30 characters>");
+    expect(text).toMatch(/\n```text\n(- [^\n]*\n){6}```\n/);
+    expect(text).toContain("- good/one");
+    const r = await build({ mods: [{ ident: bad[0]!, revoked: null, releases: [rel("1.0.0", h("a"), { review: null })] }] });
+    expect(r.refused).toEqual([`<invalid name, ${bad[0]!.length + 6} characters>: no approval recorded`]);
+  });
+
+  it("guard 3: counts 18+ marks put on and taken off mods already signed", async () => {
+    const mods = (n: number, adult: (i: number) => boolean): State => ({ mods: Array.from({ length: n }, (_, i) => ({ ident: `aa/m${i}`, revoked: null, adult: adult(i), releases: [rel("1.0.0")] })) });
+    const plain = (await build(mods(6, () => false))).payload, marked = (await build(mods(6, () => true))).payload; // new mods do not count
+    await expect(build(mods(6, () => true), plain)).rejects.toThrow(/6 18\+ mark changes/);
+    await expect(build(mods(6, () => false), marked)).rejects.toThrow(/6 18\+ mark changes/);
+    expect((await build(mods(6, (i) => i > 0), plain)).payload.mods.filter((m) => m.adult)).toHaveLength(5);
+    expect((await build(mods(6, () => true), plain, fetchOk, true)).payload.mods.filter((m) => m.adult)).toHaveLength(6);
+  });
+
   it("lets one emergency mod revocation through at once", async () => {
     const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] })).payload;
     const next = await build({ mods: [{ ident: "a/b", revoked: { at: "2026-12-17T12:00:00Z", reason: "malware" }, releases: [rel("1.0.0")] }] }, prev);

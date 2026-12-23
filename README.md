@@ -18,7 +18,7 @@ branch, and the one workflow allowed for each route. There is no shared secret.
 Any of these fails the run, and the previous index stays live:
 1. A signed archive never changes (hashes and locations come from the previous signed index, never from the gateway).
 2. Signed entries never disappear; a revocation, once signed, stays.
-3. No mass change: more than 5 new revocations or 20 new releases in one run needs a manual run with
+3. No mass change: more than 5 new revocations, 5 lifted ones, 5 changed 18+ marks or 20 new releases in one run needs a manual run with
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
    Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
    what is waiting and what to do; until then nothing reaches players, not even other revocations.

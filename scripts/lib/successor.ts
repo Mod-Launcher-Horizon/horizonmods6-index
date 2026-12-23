@@ -46,10 +46,14 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   const stateMod = (ident: string) => o.state.mods.find((m) => m.ident === ident);
   const stateRelease = (ident: string, rev: string) => stateMod(ident)?.releases.find((r) => r.rev === rev);
   const seen = new Set<string>();
-  let revoked = 0, lifted = 0;
+  let revoked = 0, lifted = 0, marks = 0;
   for (const m of prev?.mods ?? []) {
     const now = mods.get(m.ident);
     if (!now) throw new GuardError(`${m.ident} disappeared from the index`);
+    if (!!m.adult !== !!now.adult) {
+      if (!!now.adult !== !!stateMod(m.ident)?.adult) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
+      marks++;
+    }
     if (isLifted(m.ident, m.revoked, now.revoked, stateMod(m.ident))) lifted++;
     if (!m.revoked && now.revoked) revoked++;
     const rels = releases.get(m.ident)!;
@@ -65,7 +69,10 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   }
   let added = 0;
   for (const m of next.mods) {
-    if (!prev?.mods.some((p) => p.ident === m.ident) && m.revoked) revoked++;
+    if (!prev?.mods.some((p) => p.ident === m.ident)) {
+      if (m.revoked) revoked++;
+      if (!!m.adult !== !!stateMod(m.ident)?.adult) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
+    }
     for (const r of m.releases) if (!seen.has(`${m.ident}@${r.rev}`)) {
       if (r.revoked) throw new GuardError(`${m.ident}@${r.rev}: a new entry cannot arrive revoked`);
       const s = stateRelease(m.ident, r.rev);
@@ -76,5 +83,7 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   if (limits.allowMassChange) return;
   if (revoked > limits.maxNewRevocations) throw new GuardError(`${revoked} new revocations in one run (limit ${limits.maxNewRevocations})`);
   if (lifted > (limits.maxLifted ?? DEFAULT_LIMITS.maxLifted!)) throw new GuardError(`${lifted} revocations lifted in one run`);
+  const maxMarks = limits.maxMarkChanges ?? DEFAULT_LIMITS.maxMarkChanges!;
+  if (marks > maxMarks) throw new GuardError(`${marks} 18+ mark changes in one run (limit ${maxMarks})`);
   if (added > limits.maxNewReleases) throw new GuardError(`${added} new releases in one run (limit ${limits.maxNewReleases})`);
 }

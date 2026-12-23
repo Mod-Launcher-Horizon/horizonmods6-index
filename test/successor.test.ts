@@ -75,6 +75,18 @@ describe("the sign job's own check against the previous index", () => {
     expect(() => ok(next, { state: stateOf(next.mods, { archive: { sha256: "e".repeat(64), size: 10, at: "x" } }) })).toThrow(/not what the gateway approved/);
   });
 
+  it("takes an 18+ mark, on or off, only when the gateway reports it, and not many at once", () => {
+    const many = (adult: boolean) => Array.from({ length: 6 }, (_, i) => ({ ident: `o/m${i}`, revoked: null, ...(adult ? { adult: true as const } : {}), releases: [rel("1.0.0")] }));
+    const state = (adult: boolean): State => ({ mods: stateOf(many(false)).mods.map((m) => ({ ...m, adult })) });
+    for (const on of [true, false]) {
+      const next = many(!on).map((m, i) => (i ? m : many(on)[0]!));
+      expect(() => checkSuccessor(index(4, many(!on)), index(5, next), { now, state: state(on) })).not.toThrow();
+      expect(() => checkSuccessor(index(4, many(!on)), index(5, next), { now, state: state(!on) })).toThrow(/o\/m0: the 18\+ mark is not what the gateway reports/);
+      expect(() => checkSuccessor(index(4, many(!on)), index(5, many(on)), { now, state: state(on) })).toThrow(/6 18\+ mark changes/);
+      expect(() => checkSuccessor(index(4, []), index(5, many(on)), { now, state: state(!on) })).toThrow(/18\+ mark/);
+    }
+  });
+
   it("keeps the mass-change limits unless a maintainer lifted them", () => {
     const many = index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0"), ...Array.from({ length: 21 }, (_, i) => rel(`2.0.${i}`))] }]);
     expect(() => ok(many)).toThrow(/21 new releases/);
