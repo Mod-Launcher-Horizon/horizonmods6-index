@@ -1,6 +1,6 @@
 # Started by the gateway after an approval or a revocation, and daily so expiresAt stays fresh.
 # Jobs: state (reads the gateway), build (downloads untrusted packs; no OIDC token, so it cannot sign or reach the gateway),
-# sign (index-signing environment; checks the payload against the previous index itself), publish (sends it to the gateway)
+# sign (index-signing environment; checks the payload against the previous index and the gateway's state, which it reads itself), publish (sends it to the gateway)
 # and mirror (commits it to the published branch). Nothing here restores a package cache another workflow could have written.
 # Signing is keyless: no secret exists anywhere. The sign job proves its identity (this workflow, on main) to Sigstore
 # through its GitHub OIDC token, and launchers pin exactly that identity. That proves which workflow signed, not that
@@ -53,19 +53,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: state }
+        with: { name: state, path: in }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tsx scripts/build-index.ts previous.json payload.json
+      - run: pnpm tsx scripts/build-index.ts in/previous.json payload.json
         env:
-          STATE_FILE: state.json
+          STATE_FILE: in/state.json
           ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: payload, path: payload.json }
   sign:
-    needs: [state, build]
+    needs: build
     runs-on: ubuntu-latest
     environment: index-signing
     permissions: { contents: read, id-token: write }
@@ -78,15 +78,18 @@ jobs:
           [ "$ATTEMPT" = "1" ] || { echo "::error::a re-run signs with an older run's code and inputs: start a new run instead"; exit 1; }
           head=$(git ls-remote origin refs/heads/main | cut -f1)
           [ "$head" = "$SHA" ] || { echo "::error::this run is not on the current main ($head): start a new run"; exit 1; }
+      # Into a folder of its own: a compromised build job could name its files like the scripts this job runs.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: state }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: payload }
+        with: { name: payload, path: in }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tsx scripts/sign-index.ts previous.json payload.json index.json
+      - run: pnpm tsx scripts/fetch-state.ts previous.json state.json
+        env:
+          GATEWAY: ${{ vars.GATEWAY }}
+          FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}
+      - run: pnpm tsx scripts/sign-index.ts previous.json state.json in/payload.json index.json
         env:
           ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
           FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}

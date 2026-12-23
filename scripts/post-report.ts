@@ -1,4 +1,5 @@
 // check-release.yml, last step: merge the attestation and antivirus results into report.json and send it to the gateway.
+// The report comes from the job that handled the untrusted pack, so it is unpacked into in/, away from the code.
 // Usage: tsx scripts/post-report.ts <attestation: ok|failed|none|error> <clamav: clean|found|error>
 import { readFileSync } from "node:fs";
 import { gateway } from "./lib/gateway.js";
@@ -10,7 +11,7 @@ const run = { nonce: process.env.NONCE || undefined, sha256: process.env.SHA256 
 const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`;
 let report: { errors: unknown[]; flags: unknown[] } & Record<string, unknown>;
 try {
-  report = JSON.parse(readFileSync("report.json", "utf8"));
+  report = JSON.parse(readFileSync("in/report.json", "utf8"));
 } catch {
   // The check step crashed before it wrote a report: tell the gateway, so Staff can re-run.
   await gateway(`/checks/${versionId}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "error", runUrl, ...run, report: { errors: [], flags: [] } }) });
