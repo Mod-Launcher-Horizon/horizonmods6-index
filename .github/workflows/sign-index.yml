@@ -4,7 +4,7 @@
 # and mirror (commits it to the published branch). Nothing here restores a package cache another workflow could have written.
 # Signing is keyless: no secret exists anywhere. The sign job proves its identity (this workflow, on main) to Sigstore
 # through its GitHub OIDC token, and launchers pin exactly that identity. That proves which workflow signed, not that
-# anyone approved: branch protection on main (2 reviews, code owners) is what makes this workflow trustworthy.
+# anyone approved: branch protection on main (a second person's review) is what makes this workflow trustworthy.
 name: sign-index
 on:
   workflow_dispatch:

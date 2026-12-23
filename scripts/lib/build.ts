@@ -15,6 +15,20 @@ export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20
 export const LIFETIME_DAYS = 14;
 
 export class GuardError extends Error {}
+/** Guard 3: too much changed in one run. Nothing is wrong with the data as such: a maintainer looks at the list and may let it through. */
+export class MassChangeError extends GuardError {
+  constructor(readonly what: string, readonly entries: string[], limit: number) { super(`${entries.length} ${what} in one run (limit ${limit})`); }
+}
+
+/** What the run's page tells the maintainers when a guard stopped it: until somebody acts, no approval and no revocation reaches players. */
+export function guardReport(e: GuardError): { title: string; text: string } {
+  const waiting = "Nothing was signed. Until this is solved, no approval and no revocation reaches players, and every later run stops the same way.";
+  if (!(e instanceof MassChangeError)) return { title: "The index was not updated: a guard stopped it", text: `${waiting}\n\n${e.message}\n\nThis guard can't be switched off: signed data changed or is missing. Find out why before anything else.` };
+  return {
+    title: `The index was not updated: ${e.message}`,
+    text: `${waiting}\n\nCheck in the admin panel (History) that people really decided all of these:\n${e.entries.map((x) => `- ${x}`).join("\n")}\n\nIf they did, start sign-index by hand (Actions, sign-index, Run workflow) with allow_mass_change ticked. That works only for the people in the INDEX_MAINTAINERS variable. If they did not, somebody may have taken over the gateway: leave the index as it is.`,
+  };
+}
 
 const key = (ident: string, rev: string) => `${ident}@${rev}`;
 const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -79,10 +93,10 @@ export async function buildIndex(opts: {
   const missing = [...prev.keys()].filter((k) => !seen.has(k));
   if (missing.length) throw new GuardError(`entries missing from the gateway's state: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ", ..." : ""}`);
   // Guard 3: no mass change without a manual run.
-  if (!limits.allowMassChange && revoked.length > limits.maxNewRevocations) throw new GuardError(`${revoked.length} new revocations in one run (limit ${limits.maxNewRevocations})`);
+  if (!limits.allowMassChange && revoked.length > limits.maxNewRevocations) throw new MassChangeError("new revocations", revoked, limits.maxNewRevocations);
   const maxLifted = limits.maxLifted ?? DEFAULT_LIMITS.maxLifted!;
-  if (!limits.allowMassChange && lifted.length > maxLifted) throw new GuardError(`${lifted.length} revocations lifted in one run (limit ${maxLifted})`);
-  if (!limits.allowMassChange && added.length > limits.maxNewReleases) throw new GuardError(`${added.length} new releases in one run (limit ${limits.maxNewReleases})`);
+  if (!limits.allowMassChange && lifted.length > maxLifted) throw new MassChangeError("revocations lifted", lifted, maxLifted);
+  if (!limits.allowMassChange && added.length > limits.maxNewReleases) throw new MassChangeError("new releases", added, limits.maxNewReleases);
 
   mods.sort((a, b) => (a.ident < b.ident ? -1 : 1));
   const issued = opts.now;

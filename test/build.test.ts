@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload } from "../scripts/lib/canon.js";
-import { type Fetched, GuardError, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
+import { type Fetched, GuardError, MassChangeError, type State, type StateRelease, buildIndex, guardReport } from "../scripts/lib/build.js";
 
 const h = (c: string) => c.repeat(64);
 const review = { approvedBy: "moda", approvedAt: "2026-12-17T09:00:00Z", checkRun: "https://github.com/o/i/actions/runs/1" };
@@ -62,6 +62,22 @@ describe("buildIndex", () => {
     expect((await build(revokedAll, prev, fetchOk, true)).revoked).toHaveLength(6);
     const many: State = { mods: Array.from({ length: 21 }, (_, i) => ({ ident: `b/m${i}`, revoked: null, releases: [rel("1.0.0", h((i % 10).toString()))] })) };
     await expect(build(many)).rejects.toThrow(/21 new releases/);
+  });
+
+  it("says what is waiting and what to do when a guard stopped the run", async () => {
+    const stop = (state: State, prev: IndexPayload | null = null) => build(state, prev).then(() => { throw new Error("not stopped"); }, (e: unknown) => e as GuardError);
+    const at = { at: "2026-12-18T00:00:00Z", reason: "malware" };
+    const mass = await stop({ mods: Array.from({ length: 6 }, (_, i) => ({ ident: `bad/m${i}`, revoked: at, releases: [] })) });
+    expect(mass).toBeInstanceOf(MassChangeError);
+    const r = guardReport(mass);
+    expect(r.title).toContain("6 new revocations in one run (limit 5)");
+    for (let i = 0; i < 6; i++) expect(r.text).toContain(`- bad/m${i}`);
+    expect(r.text).toContain("allow_mass_change");
+    // a guard about the data itself names no switch, because there is none
+    const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] })).payload;
+    const gone = guardReport(await stop({ mods: [] }, prev));
+    expect(gone.text).toContain("a/b@1.0.0");
+    expect(gone.text).not.toContain("allow_mass_change");
   });
 
   it("lets one emergency mod revocation through at once", async () => {
