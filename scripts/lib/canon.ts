@@ -74,7 +74,8 @@ export type Release = {
   /** Yanked or its mod deleted: not offered any more, installed copies keep working. Can change both ways; revoked cannot. */
   withdrawn?: boolean;
 };
-export type IndexMod = { ident: string; revoked: Revoked; releases: Release[] };
+/** adult: for people aged 18 and over. Only there when true, and can change both ways, like the mark in the catalog. */
+export type IndexMod = { ident: string; revoked: Revoked; adult?: true; releases: Release[] };
 
 /**
  * Verifies either envelope. Keyless: the bundle must sign exactly canonicalJson(index), by SIGNER (identity and issuer;

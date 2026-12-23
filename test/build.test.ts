@@ -38,6 +38,16 @@ describe("buildIndex", () => {
     expect(r.refused).toEqual(["a/b@1.0.0: downloaded archive differs from the one reviewed", "a/b@1.1.0: checks failed again (unlisted_code)", "a/b@1.2.0: no approval recorded"]);
   });
 
+  it("carries the 18+ mark both ways, and leaves entries without it exactly as they were", async () => {
+    const mod = (adult?: boolean): State => ({ mods: [{ ident: "a/b", revoked: null, ...(adult === undefined ? {} : { adult }), releases: [rel("1.0.0")] }] });
+    const plain = (await build(mod())).payload;
+    expect("adult" in plain.mods[0]!).toBe(false);
+    const marked = await build(mod(true), plain);
+    expect(marked.payload.mods[0]).toEqual({ ...plain.mods[0], adult: true });
+    expect([marked.added, marked.revoked, marked.lifted]).toEqual([[], [], []]);
+    expect((await build(mod(false), marked.payload)).payload.mods).toEqual(plain.mods);
+  });
+
   it("guard 1: a signed archive never changes", async () => {
     const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] })).payload;
     await expect(build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("9"))] }] }, prev)).rejects.toThrow(GuardError);
