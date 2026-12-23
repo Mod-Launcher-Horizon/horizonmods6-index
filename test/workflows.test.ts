@@ -1,7 +1,26 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("the workflows", () => {
+  it("call a pack clean only when ClamAV read all of it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clam-"));
+    const scan = (code: number, ...lines: string[]) => {
+      writeFileSync(join(dir, "clamscan"), `#!/bin/sh\ncat <<'END'\n${lines.join("\n")}\nEND\nexit ${code}\n`);
+      chmodSync(join(dir, "clamscan"), 0o755);
+      return execFileSync("bash", ["scripts/clamav.sh", "scan"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PATH: dir + delimiter + process.env.PATH } }).trim();
+    };
+    const limit = "scan/big.dll: Heuristics.Limits.Exceeded.MaxFileSize FOUND", virus = "scan/a.dll: Win.Test.EICAR_HDB-1 FOUND";
+    expect(scan(0)).toBe("clean");
+    expect(scan(1, virus)).toBe("found");
+    expect(scan(1, limit)).toBe("error");
+    expect(scan(1, limit, virus)).toBe("found");
+    expect(scan(1, "scan/Heuristics.Limits.Exceeded FOUND: Win.Test.EICAR_HDB-1 FOUND")).toBe("found");
+    expect(scan(2)).toBe("error");
+  });
+
   it("unpack every artifact into a folder of its own, never over the checkout", () => {
     for (const f of ["sign-index.yml", "check-release.yml"]) {
       const uses = [...readFileSync(`.github/workflows/${f}`, "utf8").matchAll(/download-artifact@[^\n]*\n(?:\s+continue-on-error:[^\n]*\n)?\s+with: ([^\n]*)/g)];

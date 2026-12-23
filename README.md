@@ -8,7 +8,7 @@ revoked; these workflows decide *what the bytes are*, and only they hold the sig
 | Workflow | Started by | Does |
 |---|---|---|
 | `check-release.yml` | the gateway, when a version is published | downloads the pack at its pinned commit, hashes it, runs the checks (`checkPack` v2, unlisted code, build output hashes, GitHub attestations, ClamAV), reports to `POST /internal/checks/:id` |
-| `sign-index.yml` | the gateway after an approval or revocation, and daily | **build** (no key): state from `GET /internal/index-state`, previous index from the `published` branch, new releases downloaded and re-checked, guards; **sign** (environment `index-signing`, the only job with the key); **publish**: commit to `published`, `POST /internal/index` |
+| `sign-index.yml` | the gateway after an approval or revocation, and daily | **build** (no key): state from `GET /internal/index-state`, previous index from the gateway (never older than the one on the `published` branch), new releases downloaded and re-checked, guards; **sign** (environment `index-signing`, the only job with the key); **publish**: commit to `published`, `POST /internal/index` |
 | `ci.yml` | pull requests | tests and typecheck |
 
 Every call to the gateway carries a GitHub Actions OIDC token: the gateway accepts only this repository, its `main`
@@ -17,11 +17,14 @@ branch, and the one workflow allowed for each route. There is no shared secret.
 ## Guards (`scripts/lib/build.ts`)
 Any of these fails the run, and the previous index stays live:
 1. A signed archive never changes (hashes and locations come from the previous signed index, never from the gateway).
-2. Signed entries never disappear; a revocation, once signed, stays.
+2. Signed entries never disappear; a revocation, once signed, stays until two admins overturn it.
 3. No mass change: more than 5 new revocations, 5 lifted ones, 5 changed 18+ marks or 20 new releases in one run needs a manual run with
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
    Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
    what is waiting and what to do; until then nothing reaches players, not even other revocations.
+The sign job checks the result once more on its own (`scripts/lib/successor.ts`), against the gateway's state it reads itself:
+every revocation and withdrawal must be there exactly as reported. A decision made while the run is under way stops it: the gateway has already asked for the next run, which carries it.
+
 A new release whose download differs from what was reviewed, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 

@@ -1,7 +1,8 @@
 // The sign job's own check of what it is about to sign. The build job downloads untrusted packs, so the sign job does not take
 // its word: against the previous signed index it checks the rules that keep launchers safe (seq goes up by one, signed
 // entries never change, repeat or disappear, a sane validity window, no mass change), and against the gateway's state, which the
-// sign job reads itself, that a new release is what was approved and that two admins agreed to every revocation it lifts.
+// sign job reads itself, that a new release is what was approved, that every revocation and withdrawal is there as the gateway
+// reports it, and that two admins agreed to every revocation it lifts. A decision made between the two jobs stops the run too.
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
 import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Limits, type Overturned, type State, type StateRelease, liftable } from "./build.js";
 
@@ -28,6 +29,16 @@ function isLifted(k: string, signed: Revoked, next: Revoked, state: { revoked: R
   }
   if (!state || !liftable(state.revoked, state.overturned, signed)) throw new GuardError(`${k}: a revocation is lifted without an overturn by two admins`);
   return true;
+}
+
+/** The gateway hands out the index the next one builds on. The published copy shows when it hands out an old one, which would drop what was revoked since. */
+export function checkNotRolledBack(held: IndexPayload, published: IndexPayload): void {
+  if (held.seq < published.seq) throw new GuardError(`the gateway holds an older index (seq ${held.seq}) than the published one (seq ${published.seq})`);
+  if (held.seq === published.seq && canonicalJson(held) !== canonicalJson(published)) throw new GuardError(`there are two different indexes with seq ${held.seq}`);
+}
+/** A signed revocation stands or was lifted (isLifted); any other is exactly the gateway's. */
+function checkRevoked(k: string, signed: Revoked, next: Revoked, state: { revoked: Revoked }): void {
+  if (!signed && canonicalJson(next) !== canonicalJson(state.revoked)) throw new GuardError(`${k}: the revocation is not what the gateway reports`);
 }
 
 export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; limits?: Limits; freshStart?: boolean; now?: Date; run?: string }): void {
@@ -68,13 +79,23 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
     }
   }
   let added = 0;
+  for (const s of o.state.mods) if (s.revoked && !mods.has(s.ident)) throw new GuardError(`${s.ident}: revoked, but left out of the index`);
   for (const m of next.mods) {
+    const reported = stateMod(m.ident), signed = prev?.mods.find((p) => p.ident === m.ident);
+    if (!reported) throw new GuardError(`${m.ident}: not in the gateway's state`);
+    checkRevoked(m.ident, signed?.revoked ?? null, m.revoked, reported);
+    for (const r of m.releases) {
+      const s = stateRelease(m.ident, r.rev);
+      if (!s) throw new GuardError(`${m.ident}@${r.rev}: not what the gateway approved`);
+      if (!seen.has(`${m.ident}@${r.rev}`) && r.revoked) throw new GuardError(`${m.ident}@${r.rev}: a new entry cannot arrive revoked`);
+      checkRevoked(`${m.ident}@${r.rev}`, signed?.releases.find((p) => p.rev === r.rev)?.revoked ?? null, r.revoked, s);
+      if (!!r.withdrawn !== !!s.withdrawn) throw new GuardError(`${m.ident}@${r.rev}: withdrawn is not what the gateway reports`);
+    }
     if (!prev?.mods.some((p) => p.ident === m.ident)) {
       if (m.revoked) revoked++;
       if (!!m.adult !== !!stateMod(m.ident)?.adult) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
     }
     for (const r of m.releases) if (!seen.has(`${m.ident}@${r.rev}`)) {
-      if (r.revoked) throw new GuardError(`${m.ident}@${r.rev}: a new entry cannot arrive revoked`);
       const s = stateRelease(m.ident, r.rev);
       if (!s?.review || approved(s) !== approved(r)) throw new GuardError(`${m.ident}@${r.rev}: not what the gateway approved`);
       added++;

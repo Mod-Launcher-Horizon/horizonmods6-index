@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
 import { type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
-import { checkSuccessor } from "../scripts/lib/successor.js";
+import { checkNotRolledBack, checkSuccessor } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
 const rel = (rev: string, over: Partial<Release> = {}): Release => ({
@@ -19,8 +19,36 @@ const ok = (next: IndexPayload, o = {}) => checkSuccessor(prev, next, { now, run
 
 describe("the sign job's own check against the previous index", () => {
   it("passes a next index that only adds, revokes or withdraws", () => {
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0", { withdrawn: true }), rel("1.1.0")] }]))).not.toThrow();
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0", { revoked: { at: "2026-12-22T11:00:00Z", reason: "malware" } })] }]))).not.toThrow();
+    for (const releases of [[rel("1.0.0", { withdrawn: true }), rel("1.1.0")], [rel("1.0.0", { revoked: { at: "2026-12-22T11:00:00Z", reason: "malware" } })]]) {
+      const next = index(5, [{ ident: "o/a", revoked: null, releases }]);
+      expect(() => ok(next, { state: { mods: next.mods } })).not.toThrow();
+    }
+  });
+
+  it("takes revocations and withdrawals only as the gateway reports them, and leaves none out", () => {
+    const why = { at: "2026-12-22T11:00:00Z", reason: "malware" };
+    const list = (mod: typeof why | null, release: typeof why | null, withdrawn = false) => [{ ident: "o/a", revoked: mod, releases: [rel("1.0.0", { revoked: release, withdrawn })] }];
+    const run = (next: IndexPayload["mods"], reported: IndexPayload["mods"]) => () => checkSuccessor(prev, index(5, next), { now, run: "7", state: { mods: reported } as State });
+    for (const same of [list(null, null), list(why, null), list(null, why), list(null, null, true)]) expect(run(same, same)).not.toThrow();
+    for (const [next, reported] of [[list(why, null), list(null, null)], [list(null, null), list(why, null)], [list({ ...why, reason: "x" }, null), list(why, null)]] as const) expect(run(next, reported)).toThrow(/o\/a: the revocation is not what the gateway reports/);
+    for (const [next, reported] of [[list(null, why), list(null, null)], [list(null, null), list(null, why)]] as const) expect(run(next, reported)).toThrow(/o\/a@1.0.0: the revocation is not what the gateway reports/);
+    for (const on of [true, false]) expect(run(list(null, null, on), list(null, null, !on))).toThrow(/o\/a@1.0.0: withdrawn is not what the gateway reports/);
+    // a mod never signed before: revoked by the gateway but left out, or listed though the gateway does not know it
+    const other = { ident: "o/b", revoked: why, releases: [] };
+    expect(run([...list(null, null), other], [...list(null, null), other])).not.toThrow();
+    expect(run(list(null, null), [...list(null, null), other])).toThrow(/o\/b: revoked, but left out/);
+    expect(run([...list(null, null), other], list(null, null))).toThrow(/o\/b: not in the gateway's state/);
+    // a new release that is revoked by the time it would be signed
+    const fresh = [{ ident: "o/a", revoked: null, releases: [rel("1.0.0"), rel("1.1.0")] }], late = structuredClone(fresh);
+    late[0]!.releases[1]!.revoked = why;
+    expect(run(fresh, late)).toThrow(/o\/a@1.1.0: the revocation is not what the gateway reports/);
+  });
+
+  it("refuses to build on an older index than the published one, or on another one of the same number", () => {
+    expect(() => checkNotRolledBack(prev, index(3, []))).not.toThrow();
+    expect(() => checkNotRolledBack(prev, structuredClone(prev))).not.toThrow();
+    expect(() => checkNotRolledBack(prev, index(5, []))).toThrow(/older index \(seq 4\) than the published one \(seq 5\)/);
+    expect(() => checkNotRolledBack(prev, index(4, []))).toThrow(/two different indexes with seq 4/);
   });
 
   it("refuses a seq that does not follow by one, and no previous index without a fresh start", () => {

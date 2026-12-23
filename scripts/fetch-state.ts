@@ -1,10 +1,12 @@
 // sign-index.yml, state job, and again in the sign job, which takes nothing from other jobs but the payload: reads what the next index is built from, and nothing untrusted. The previous index comes from the
 // gateway, which keeps the newest one it accepted (and refuses any seq that does not go up), not from the published branch,
-// which any writer could change. No index at all is an error, unless a maintainer asked for a fresh start.
+// which any writer could change. That branch only tells whether the gateway's is an old one. No index at all is an error, unless a maintainer asked for a fresh start.
 // Usage: tsx scripts/fetch-state.ts previous.json state.json
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { type Envelope, verifyEnvelope } from "./lib/canon.js";
 import { gateway } from "./lib/gateway.js";
+import { checkNotRolledBack } from "./lib/successor.js";
 
 const [, , prevPath = "previous.json", statePath = "state.json"] = process.argv;
 const base = process.env.GATEWAY?.replace(/\/$/, "");
@@ -13,7 +15,12 @@ const res = await fetch(`${base}/v1/index`, { headers: { "cache-control": "no-ca
 if (res.ok) {
   const text = await res.text();
   const keys = JSON.parse(readFileSync("keys/index-public.json", "utf8")) as Record<string, string>;
-  if (!(await verifyEnvelope(JSON.parse(text) as Envelope, keys))) throw new Error("the gateway's signed index does not verify: stop and investigate");
+  const held = JSON.parse(text) as Envelope;
+  if (!(await verifyEnvelope(held, keys))) throw new Error("the gateway's signed index does not verify: stop and investigate");
+  execFileSync("git", ["fetch", "--quiet", "--depth=1", "origin", "published"], { stdio: "inherit" });
+  const published = JSON.parse(execFileSync("git", ["show", "FETCH_HEAD:index.json"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 })) as Envelope;
+  if (!(await verifyEnvelope(published, keys))) throw new Error("the index on the published branch does not verify: stop and investigate");
+  checkNotRolledBack(held.index, published.index);
   writeFileSync(prevPath, text);
 } else if (res.status === 503 && process.env.FRESH_START === "true") {
   writeFileSync(prevPath, "{}");
