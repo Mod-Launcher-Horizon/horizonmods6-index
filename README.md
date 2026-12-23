@@ -23,7 +23,7 @@ Any of these fails the run, and the previous index stays live:
    Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
    what is waiting and what to do; until then nothing reaches players, not even other revocations.
 The sign job checks the result once more on its own (`scripts/lib/successor.ts`), against the gateway's state it reads itself:
-every revocation and withdrawal must be there exactly as reported. A decision made while the run is under way stops it: the gateway has already asked for the next run, which carries it.
+every revocation must be there exactly as reported, and withdrawals and 18+ marks are signed as they are at that moment. A revocation decided while the run is under way stops it: the gateway has already asked for the next run, which carries it.
 
 A new release whose download differs from what was reviewed, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.

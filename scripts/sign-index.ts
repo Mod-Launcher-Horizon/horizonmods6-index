@@ -8,16 +8,19 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { sign } from "sigstore";
 import { canonicalJson, type Envelope, verifyEnvelope } from "./lib/canon.js";
 import { DEFAULT_LIMITS, type State } from "./lib/build.js";
-import { checkSuccessor } from "./lib/successor.js";
+import { checkSuccessor, withCurrentMarks } from "./lib/successor.js";
 
 const [, , prevPath = "previous.json", statePath = "state.json", inPath = "payload.json", outPath = "index.json"] = process.argv;
 const keys = JSON.parse(readFileSync("keys/index-public.json", "utf8")) as Record<string, string>;
 const prevRaw = readFileSync(prevPath, "utf8").trim();
-const previous = prevRaw && prevRaw !== "{}" ? (JSON.parse(prevRaw) as Envelope) : null;
+const prev = JSON.parse(prevRaw || "{}") as Envelope | { index?: undefined; startAfter?: number };
+const previous = prev.index ? (prev as Envelope) : null;
 if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the previous signed index does not verify: stop and investigate");
-const index = JSON.parse(readFileSync(inPath, "utf8"));
+const state = JSON.parse(readFileSync(statePath, "utf8")) as State;
+const index = withCurrentMarks(JSON.parse(readFileSync(inPath, "utf8")), state);
 checkSuccessor(previous?.index ?? null, index, {
-  state: JSON.parse(readFileSync(statePath, "utf8")) as State,
+  state,
+  startAfter: "startAfter" in prev ? prev.startAfter : undefined,
   limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
   freshStart: process.env.FRESH_START === "true",
   run: process.env.GITHUB_RUN_ID,

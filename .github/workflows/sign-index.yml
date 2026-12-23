@@ -11,7 +11,7 @@ on:
     inputs:
       reason:            { type: string, required: false }
       allow_mass_change: { type: boolean, default: false }   # only for a deliberate manual run by a maintainer (guard 3)
-      fresh_start:       { type: boolean, default: false }   # only when the gateway holds no index at all: starts again at seq 1
+      fresh_start:       { type: boolean, default: false }   # only when the gateway holds no index at all: starts over, numbered after the published one
   schedule: [{ cron: "17 3 * * *" }]
 permissions: { contents: read }
 concurrency: { group: sign-index, cancel-in-progress: false }   # one at a time: seq stays strictly increasing

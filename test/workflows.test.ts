@@ -16,6 +16,7 @@ describe("the workflows", () => {
     expect(scan(0)).toBe("clean");
     expect(scan(1, virus)).toBe("found");
     expect(scan(1, limit)).toBe("error");
+    expect(scan(1, "scan/a.zip: Heuristics.Encrypted.Zip FOUND")).toBe("error");
     expect(scan(1, limit, virus)).toBe("found");
     expect(scan(1, "scan/Heuristics.Limits.Exceeded FOUND: Win.Test.EICAR_HDB-1 FOUND")).toBe("found");
     expect(scan(2)).toBe("error");

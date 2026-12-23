@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
 import { type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
-import { checkNotRolledBack, checkSuccessor } from "../scripts/lib/successor.js";
+import { checkNotRolledBack, checkSuccessor, withCurrentMarks } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
 const rel = (rev: string, over: Partial<Release> = {}): Release => ({
@@ -42,6 +42,23 @@ describe("the sign job's own check against the previous index", () => {
     const fresh = [{ ident: "o/a", revoked: null, releases: [rel("1.0.0"), rel("1.1.0")] }], late = structuredClone(fresh);
     late[0]!.releases[1]!.revoked = why;
     expect(run(fresh, late)).toThrow(/o\/a@1.1.0: the revocation is not what the gateway reports/);
+  });
+
+  it("signs the withdrawals and 18+ marks of the moment, so a creator who hides a mod during a run cannot hold up a revocation", () => {
+    const why = { at: "2026-12-22T11:00:00Z", reason: "malware" };
+    const before = index(4, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0")] }, { ident: "o/b", revoked: null, adult: true, releases: [rel("1.0.0")] }]);
+    const built = index(5, [{ ident: "o/a", revoked: why, releases: [rel("1.0.0")] }, { ident: "o/b", revoked: null, adult: true, releases: [rel("1.0.0")] }]);
+    const state: State = { mods: [{ ident: "o/a", revoked: why, releases: [rel("1.0.0")] }, { ident: "o/b", revoked: null, adult: false, releases: [rel("1.0.0", { withdrawn: true })] }] };
+    const next = withCurrentMarks(built, state);
+    expect(next.mods[1]).toEqual({ ident: "o/b", revoked: null, releases: [rel("1.0.0", { withdrawn: true })] });
+    expect(next.mods[0]).toEqual(built.mods[0]);
+    expect(() => checkSuccessor(before, next, { now, run: "7", state })).not.toThrow();
+  });
+
+  it("starts afresh after the published number, which launchers have already seen", () => {
+    const run = (seq: number) => () => checkSuccessor(null, index(seq, []), { now, state: { mods: [] }, freshStart: true, startAfter: 9 });
+    expect(run(10)).not.toThrow();
+    expect(run(1)).toThrow(/does not follow/);
   });
 
   it("refuses to build on an older index than the published one, or on another one of the same number", () => {

@@ -36,16 +36,28 @@ export function checkNotRolledBack(held: IndexPayload, published: IndexPayload):
   if (held.seq < published.seq) throw new GuardError(`the gateway holds an older index (seq ${held.seq}) than the published one (seq ${published.seq})`);
   if (held.seq === published.seq && canonicalJson(held) !== canonicalJson(published)) throw new GuardError(`there are two different indexes with seq ${held.seq}`);
 }
+/**
+ * Withdrawals and 18+ marks as they are now, not as the build job saw them. A creator can change them at any moment, and a run
+ * refused for that would hold up everybody's revocations.
+ */
+export function withCurrentMarks(next: IndexPayload, state: State): IndexPayload {
+  return { ...next, mods: next.mods.map((m) => {
+    const s = state.mods.find((x) => x.ident === m.ident);
+    if (!s) return m;
+    const { adult: _, ...rest } = m;
+    return { ...rest, ...(s.adult ? { adult: true as const } : {}), releases: m.releases.map((r) => ({ ...r, withdrawn: !!s.releases.find((x) => x.rev === r.rev)?.withdrawn })) };
+  }) };
+}
 /** A signed revocation stands or was lifted (isLifted); any other is exactly the gateway's. */
 function checkRevoked(k: string, signed: Revoked, next: Revoked, state: { revoked: Revoked }): void {
   if (!signed && canonicalJson(next) !== canonicalJson(state.revoked)) throw new GuardError(`${k}: the revocation is not what the gateway reports`);
 }
 
-export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; limits?: Limits; freshStart?: boolean; now?: Date; run?: string }): void {
+export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; limits?: Limits; freshStart?: boolean; startAfter?: number; now?: Date; run?: string }): void {
   const limits = o.limits ?? DEFAULT_LIMITS, now = (o.now ?? new Date()).getTime();
   if (next.kind !== "horizon.index" || next.schema !== 1) throw new GuardError("not an index payload");
   if (!prev && !o.freshStart) throw new GuardError("no previous signed index: a fresh start needs a maintainer's manual run");
-  const want = (prev?.seq ?? 0) + 1;
+  const want = (prev?.seq ?? o.startAfter ?? 0) + 1;
   if (next.seq !== want) throw new GuardError(`seq ${next.seq} does not follow the previous index (${want - 1})`);
   const issued = Date.parse(next.issuedAt), expires = Date.parse(next.expiresAt);
   if (!(Math.abs(issued - now) <= SKEW_MS)) throw new GuardError("issuedAt is not now");
