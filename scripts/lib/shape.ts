@@ -2,7 +2,7 @@
 // verify.rs), and a signed release never changes again, so one bad entry would keep every launcher from every later index.
 // The build job leaves such a release out; the sign job refuses the payload.
 import { IDENT_RE } from "@horizon/contracts";
-import type { FileHash, IndexPayload, Release } from "./canon.js";
+import type { FileHash, IndexPayload, Release, Revoked } from "./canon.js";
 import type { StateRelease } from "./build.js";
 
 export const REV_RE = /^[0-9A-Za-z.+-]{1,256}$/;
@@ -25,6 +25,10 @@ function fields(o: unknown, must: string[], may: string[] = []): o is Record<str
   return must.every((k) => has.includes(k)) && has.every((k) => must.includes(k) || may.includes(k));
 }
 const isRevocation = (r: unknown) => r === null || (fields(r, ["at", "reason"], ["ref"]) && isText(r.at) && isText(r.reason) && (r.ref === undefined || r.ref === null || isText(r.ref)));
+
+/** Only the fields an index has. One the gateway adds one day must not stop every run, urgent revocations included. */
+export const revocationOf = (r: Revoked): Revoked => (r ? { at: r.at, reason: r.reason, ...(r.ref == null ? {} : { ref: r.ref }) } : null);
+export const archiveOf = (a: Release["archive"]): Release["archive"] => ({ sha256: a.sha256, size: a.size, at: a.at });
 
 /** What is wrong with a release, in words of our own: nothing of its content, which may be hostile. Null: nothing. */
 export function releaseProblem(r: Release): string | null {

@@ -202,4 +202,18 @@ describe("the sign job's own check against the previous index", () => {
     expect([lifted, added]).toEqual([["oo/aa@1.0.0", "oo/empty"], ["oo/aa@1.1.0"]]);
     expect(() => checkSuccessor(before, payload, { now, run: "7", state })).not.toThrow();
   });
+
+  it("signs on when the gateway reports a field the index does not have, and leaves the field out", async () => {
+    const revoked = { at: "2026-12-22T11:00:00Z", reason: "malware", by: "chief" };
+    const state = stateOf([{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { revoked }), rel("1.1.0")] }, { ident: "oo/bb", revoked: { ...revoked, ref: "r-1" }, releases: [] }]);
+    Object.assign(state.mods[0]!.releases[1]!.archive, { mirror: "x" });
+    const { payload } = await buildIndex({ previous: prev, state, now, run: "7", repo: "x", fetch: async (r) => ({ archive: r.archive, files: rel("x").files, checksPassed: true }) });
+    expect(payload.mods.map((m) => m.revoked)).toEqual([null, { at: revoked.at, reason: "malware", ref: "r-1" }]);
+    expect(payload.mods[0]!.releases[0]!.revoked).toEqual({ at: revoked.at, reason: "malware" });
+    expect(Object.keys(payload.mods[0]!.releases[1]!.archive).sort()).toEqual(["at", "sha256", "size"]);
+    expect(() => ok(payload, { state })).not.toThrow();
+    // what the index does have still has to match
+    payload.mods[1]!.revoked!.reason = "other";
+    expect(() => ok(payload, { state })).toThrow(/not what the gateway reports/);
+  });
 });

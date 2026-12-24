@@ -4,6 +4,9 @@ import { createHash } from "node:crypto";
 import { byPath } from "./shape.js";
 
 export const MAX_PACK = 100 * 1024 * 1024;
+const DOWNLOAD_MS = 60_000;
+/** All downloads of one job of sign-index: what does not fit waits for the next run, a revocation does not wait for it. */
+export const DOWNLOADS_MS = 5 * 60_000;
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 /** The raw-file address for a location `<source>:<repo>@<commit>:<path>` (as the gateway's index-state writes it). */
@@ -21,8 +24,10 @@ export function rawUrl(at: string): string {
   }
 }
 
-export async function download(at: string, max = MAX_PACK): Promise<Uint8Array> {
-  const res = await fetch(rawUrl(at));
+export async function download(at: string, max = MAX_PACK, until?: AbortSignal): Promise<Uint8Array> {
+  // The whole download: a host that sends a byte a minute must not hold up every revocation in the run.
+  const one = AbortSignal.timeout(DOWNLOAD_MS);
+  const res = await fetch(rawUrl(at), { signal: until ? AbortSignal.any([one, until]) : one });
   if (!res.ok) throw new Error(`download failed (${res.status}) for ${at}`);
   return readCapped(res, max);
 }

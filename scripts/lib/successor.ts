@@ -7,13 +7,13 @@
 import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
 import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, liftable } from "./build.js";
-import { REV_RE, payloadProblem, sameFiles } from "./shape.js";
+import { REV_RE, archiveOf, payloadProblem, revocationOf, sameFiles } from "./shape.js";
 
 const SKEW_MS = 10 * 60_000;
 // What may change on a signed release: it can be revoked (or lifted by two admins), and withdrawn either way.
 const fixed = (r: Release) => canonicalJson({ ...r, revoked: null, withdrawn: null });
 // What the gateway approved. Not checkRun: a check run again between the two jobs would change it, and nobody acts on that link.
-const approved = (r: Release | StateRelease) => canonicalJson({ channel: r.channel, builds: r.builds, archive: r.archive, by: r.review?.approvedBy ?? null, at: r.review?.approvedAt ?? null });
+const approved = (r: Release | StateRelease) => canonicalJson({ channel: r.channel, builds: r.builds, archive: archiveOf(r.archive), by: r.review?.approvedBy ?? null, at: r.review?.approvedAt ?? null });
 /** By name. Refuses a name listed twice: launchers read the first one, a Map keeps the last. */
 function byName<T>(list: T[], name: (x: T) => string, prefix = ""): Map<string, T> {
   const map = new Map<string, T>();
@@ -28,7 +28,7 @@ function byName<T>(list: T[], name: (x: T) => string, prefix = ""): Map<string, 
  * signed one, it is what the gateway reports.
  */
 function revocation(k: string, signed: Revoked, next: Revoked, state: { revoked: Revoked; overturned?: Overturned }): "lifted" | "revoked" | null {
-  const same = (a: Revoked, b: Revoked) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
+  const same = (a: Revoked, b: Revoked) => canonicalJson(revocationOf(a)) === canonicalJson(revocationOf(b));
   if (!signed) {
     if (!same(next, state.revoked)) throw new GuardError(`${k}: the revocation is not what the gateway reports`);
     return next ? "revoked" : null;

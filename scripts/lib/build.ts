@@ -1,7 +1,7 @@
 // Builds the next index payload from the gateway's state and the previous signed index, with the guards from
 // index-signing §4. Pure: downloads are passed in as a function, so the guards are tested without a network.
 import { type FileHash, type IndexMod, type IndexPayload, type Release, type Revoked, canonicalJson } from "./canon.js";
-import { isRunUrl, releaseProblem, sameFiles } from "./shape.js";
+import { archiveOf, isRunUrl, releaseProblem, revocationOf, sameFiles } from "./shape.js";
 
 /** A revocation the gateway lifted: one admin asked, a second admin approved. */
 export type Overturned = { at: string; askedBy: string; approvedBy: string } | null;
@@ -89,19 +89,21 @@ export async function buildIndex(opts: {
         // Once signed as revoked, it stays revoked, unless two admins overturned the revocation.
         const lift = !!old.revoked && liftable(s.revoked, s.overturned, old.revoked);
         if (lift) lifted.push(k);
-        releases.push({ ...old, revoked: lift ? null : old.revoked ?? s.revoked, withdrawn: !!s.withdrawn });
+        releases.push({ ...old, revoked: lift ? null : old.revoked ?? revocationOf(s.revoked), withdrawn: !!s.withdrawn });
         continue;
       }
       if (s.revoked) continue; // revoked before it was ever signed: nothing to disable on any machine
       if (!s.review) { refused.push(`${shown(k)}: no approval recorded`); continue; }
+      // Not downloaded at all then: it could not be signed, and revocations wait for every download.
+      if (opts.hashes && !Object.hasOwn(opts.hashes, k)) { refused.push(`${shown(k)}: the hash job could not read it, or had no time left for it`); continue; }
       const got = await opts.fetch(s, m.ident);
       if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${shown(k)}: downloaded archive differs from the one reviewed`); continue; }
       if (!got.checksPassed) { refused.push(`${shown(k)}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
-      if (opts.hashes && !hashedAlike(opts.hashes, k, s.archive.sha256, got.files)) { refused.push(`${shown(k)}: the hash job could not read it, or got other hashes`); continue; }
+      if (opts.hashes && !hashedAlike(opts.hashes, k, s.archive.sha256, got.files)) { refused.push(`${shown(k)}: the hash job got other hashes`); continue; }
       // A pack can declare a size its file does not have.
       if (!sameFiles(got.files, s.files)) { refused.push(`${shown(k)}: its files are not the ones the gateway listed for review`); continue; }
       const release: Release = {
-        rev: s.rev, channel: s.channel, builds: s.builds, archive: { sha256: s.archive.sha256, size: s.archive.size, at: s.archive.at }, files: got.files,
+        rev: s.rev, channel: s.channel, builds: s.builds, archive: archiveOf(s.archive), files: got.files,
         review: { approvedBy: s.review.approvedBy, approvedAt: s.review.approvedAt, checkRun: isRunUrl(s.review.checkRun) ? s.review.checkRun : null }, revoked: null, authorSig: null, withdrawn: !!s.withdrawn,
       };
       const problem = releaseProblem(release);
@@ -114,7 +116,7 @@ export async function buildIndex(opts: {
     if (liftMod) lifted.push(m.ident);
     if (prevAdult.has(m.ident) && prevAdult.get(m.ident) !== (m.adult === true)) marks.push(m.ident);
     // A mod once signed stays listed, or the next index is refused as one that lost an entry.
-    if (releases.length || m.revoked || prevModRevoked.has(m.ident)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, ...(m.adult === true ? { adult: true as const } : {}), releases });
+    if (releases.length || m.revoked || prevModRevoked.has(m.ident)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? revocationOf(m.revoked), ...(m.adult === true ? { adult: true as const } : {}), releases });
   }
 
   // Guard 2: entries never disappear (revoked ones included).

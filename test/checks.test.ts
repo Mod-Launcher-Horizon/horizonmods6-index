@@ -31,6 +31,20 @@ describe("release checks", () => {
     expect(codes(pack(v2()), "nova/other")).toEqual(["ident_mismatch"]);
     expect(codes(pack(v2({ licence: "CC-BY-4.0" })))).toEqual(["code_licence"]);
   });
+  it("fail on code for Linux and code under another name that the manifest does not list", () => {
+    const elf = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+    const pe = new Uint8Array(0x48); pe.set([0x4d, 0x5a]); pe[0x3c] = 0x40; pe.set([0x50, 0x45, 0, 0], 0x40);
+    const codes = (extra: Record<string, Uint8Array>, over = {}) => runChecks(pack(v2(over), extra), { ident: "nova/dusk", rev: "1.0.0" }).errors.map((e) => `${e.code} ${e.path}`);
+    for (const name of ["native/x.so", "native/libx.so.1.2", "native/X.SO", "native/x.sh", "native/x.run", "native/x.AppImage", "native/x.desktop"]) expect(codes({ [name]: enc("x") }), name).toEqual([`unlisted_code ${name}`]);
+    for (const b of [elf, pe]) expect(codes({ "native/data.bin": b })).toEqual(["unlisted_code native/data.bin"]);
+    // data that only happens to begin like one, and names that only look like it
+    expect(codes({ "native/a.bin": enc("MZ is how this text begins"), "native/b.bin": new Uint8Array(0x48).fill(0x5a).fill(0x4d, 0, 1), "native/also.txt": enc("x"), "native/c.sofa": enc("x"), "native/d.bin": enc("") })).toEqual([]);
+    const place = [{ src: "native/", dest: "game:/horizon/plugins/dusk/" }, { src: "data.txt", dest: "game:/horizon/plugins/x.so" }];
+    expect(codes({ "data.txt": enc("x") }, { place })).toEqual(["unlisted_code data.txt"]);
+    // listed as an entry, it is what the reviewer looks at
+    const entry = [{ file: "native/dusk.dll", kind: "pulse" }, { file: "native/dusk.so", kind: "pulse" }];
+    expect(codes({ "native/dusk.so": elf }, { entry }).filter((c) => c.startsWith("unlisted"))).toEqual([]);
+  });
   it("flag schema 1 packs with code and review notes for the reviewer", () => {
     const { schema: _s, source: _src, permissions: _p, ...v1 } = v2();
     expect(runChecks(pack(v1), { ident: "nova/dusk", rev: "1.0.0" }).flags.map((f) => f.code)).toEqual(["no_source_v1"]);

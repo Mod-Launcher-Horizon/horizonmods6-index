@@ -147,6 +147,10 @@ describe("buildIndex", () => {
     const r = await run({ "a/b@1.0.0": { archive, files }, "a/b@2.0.0": { archive, files: [{ ...files[0]!, sha256: h("0") }] } });
     expect(r.added).toEqual(["a/b@1.0.0"]);
     expect(r.refused.filter((x) => x.includes("hash job"))).toHaveLength(2);
+    // one the hash job does not have is not even downloaded
+    const asked: string[] = [];
+    await buildIndex({ previous: null, state, now, run: "7", repo: "o/i", fetch: (x) => (asked.push(x.rev), fetchOk(x)), hashes: { "a/b@1.0.0": { archive, files } } });
+    expect(asked).toEqual(["1.0.0"]);
     expect(newReleases(null, state).map((x) => x.key)).toEqual(["a/b@1.0.0", "a/b@2.0.0", "a/b@3.0.0"]);
     expect(newReleases(r.payload, state).map((x) => x.key)).toEqual(["a/b@2.0.0", "a/b@3.0.0"]);
   });
