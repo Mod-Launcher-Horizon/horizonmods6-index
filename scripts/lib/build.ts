@@ -1,6 +1,7 @@
 // Builds the next index payload from the gateway's state and the previous signed index, with the guards from
 // index-signing §4. Pure: downloads are passed in as a function, so the guards are tested without a network.
-import type { FileHash, IndexMod, IndexPayload, Release, Revoked } from "./canon.js";
+import { type FileHash, type IndexMod, type IndexPayload, type Release, type Revoked, canonicalJson } from "./canon.js";
+import { isRunUrl, releaseProblem, sameFiles } from "./shape.js";
 
 /** A revocation the gateway lifted: one admin asked, a second admin approved. */
 export type Overturned = { at: string; askedBy: string; approvedBy: string } | null;
@@ -44,9 +45,21 @@ const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
 export const liftable = (now: Revoked, o: Overturned | undefined, signed: Revoked) =>
   !now && !!o && !!o.askedBy && !!o.approvedBy && o.askedBy !== o.approvedBy && (!signed || Date.parse(o.at) > Date.parse(signed.at));
 
+/** Every file of the new releases, hashed by a job that does nothing else (hash-releases.ts): `ident@rev` to its files. */
+export type Hashes = Record<string, { archive: string; files: FileHash[] }>;
+/** Whether the hash job read the same archive and got these files. */
+export const hashedAlike = (h: Hashes, k: string, archive: string, files: FileHash[]) =>
+  Object.hasOwn(h, k) && h[k]!.archive === archive && canonicalJson(h[k]!.files) === canonicalJson(files);
+
+/** The approved releases that no signed index holds yet. */
+export function newReleases(previous: IndexPayload | null, state: State): { key: string; release: StateRelease }[] {
+  const signed = new Set((previous?.mods ?? []).flatMap((m) => m.releases.map((r) => key(m.ident, r.rev))));
+  return state.mods.flatMap((m) => m.releases.map((release) => ({ key: key(m.ident, release.rev), release }))).filter(({ key: k, release: r }) => !signed.has(k) && !r.revoked && !!r.review);
+}
+
 export async function buildIndex(opts: {
   previous: IndexPayload | null; state: State; now: Date; run: string; repo: string;
-  fetch: (r: StateRelease, ident: string) => Promise<Fetched>; limits?: Limits;
+  fetch: (r: StateRelease, ident: string) => Promise<Fetched>; limits?: Limits; hashes?: Hashes;
 }): Promise<{ payload: IndexPayload; added: string[]; revoked: string[]; lifted: string[]; refused: string[] }> {
   const limits = opts.limits ?? DEFAULT_LIMITS;
   const prev = new Map<string, Release>();
@@ -84,7 +97,16 @@ export async function buildIndex(opts: {
       const got = await opts.fetch(s, m.ident);
       if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${shown(k)}: downloaded archive differs from the one reviewed`); continue; }
       if (!got.checksPassed) { refused.push(`${shown(k)}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
-      releases.push({ rev: s.rev, channel: s.channel, builds: s.builds, archive: s.archive, files: got.files, review: s.review, revoked: null, authorSig: null, withdrawn: !!s.withdrawn });
+      if (opts.hashes && !hashedAlike(opts.hashes, k, s.archive.sha256, got.files)) { refused.push(`${shown(k)}: the hash job could not read it, or got other hashes`); continue; }
+      // A pack can declare a size its file does not have.
+      if (!sameFiles(got.files, s.files)) { refused.push(`${shown(k)}: its files are not the ones the gateway listed for review`); continue; }
+      const release: Release = {
+        rev: s.rev, channel: s.channel, builds: s.builds, archive: { sha256: s.archive.sha256, size: s.archive.size, at: s.archive.at }, files: got.files,
+        review: { approvedBy: s.review.approvedBy, approvedAt: s.review.approvedAt, checkRun: isRunUrl(s.review.checkRun) ? s.review.checkRun : null }, revoked: null, authorSig: null, withdrawn: !!s.withdrawn,
+      };
+      const problem = releaseProblem(release);
+      if (problem) { refused.push(`${shown(k)}: it has ${problem}`); continue; }
+      releases.push(release);
       added.push(k);
     }
     const before = prevModRevoked.get(m.ident) ?? null;

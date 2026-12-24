@@ -1,30 +1,19 @@
 // The sign job's own check of what it is about to sign. The build job downloads untrusted packs, so the sign job does not take
 // its word: against the previous signed index it checks the rules that keep launchers safe (seq goes up by one, signed
 // entries never change, repeat or disappear, a sane validity window, no mass change), and against the gateway's state, which the
-// sign job reads itself, that a new release is what was approved, that two admins agreed to every revocation it lifts, and that
+// sign job reads itself, that a new release is what was approved (its files too, whose hashes come from the hash job), that two admins agreed to every revocation it lifts, and that
 // every revocation, 18+ mark and withdrawal is what the gateway reports: none made up and none left out. A decision made between
 // the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
 import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
-import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Limits, type Overturned, type State, type StateRelease, liftable } from "./build.js";
+import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, liftable } from "./build.js";
+import { REV_RE, payloadProblem, sameFiles } from "./shape.js";
 
 const SKEW_MS = 10 * 60_000;
 // What may change on a signed release: it can be revoked (or lifted by two admins), and withdrawn either way.
 const fixed = (r: Release) => canonicalJson({ ...r, revoked: null, withdrawn: null });
-// What the gateway approved. Not checkRun: a check run again between the two jobs would change it.
+// What the gateway approved. Not checkRun: a check run again between the two jobs would change it, and nobody acts on that link.
 const approved = (r: Release | StateRelease) => canonicalJson({ channel: r.channel, builds: r.builds, archive: r.archive, by: r.review?.approvedBy ?? null, at: r.review?.approvedAt ?? null });
-const REV_RE = /^[0-9A-Za-z.+-]{1,256}$/;
-/** The payload's names go into errors, and from there into the run's log, where a line break could start a workflow command. */
-function checkNames(mods: IndexPayload["mods"]): void {
-  if (!Array.isArray(mods)) throw new GuardError("not an index payload");
-  mods.forEach((m, i) => {
-    if (typeof m?.ident !== "string" || !IDENT_RE.test(m.ident)) throw new GuardError(`mod ${i + 1} of the payload has an invalid name`);
-    if (!Array.isArray(m.releases)) throw new GuardError(`${m.ident} has no list of releases`);
-    m.releases.forEach((r, j) => {
-      if (typeof r?.rev !== "string" || !REV_RE.test(r.rev)) throw new GuardError(`release ${j + 1} of ${m.ident} has an invalid name`);
-    });
-  });
-}
 /** By name. Refuses a name listed twice: launchers read the first one, a Map keeps the last. */
 function byName<T>(list: T[], name: (x: T) => string, prefix = ""): Map<string, T> {
   const map = new Map<string, T>();
@@ -54,18 +43,21 @@ function revocation(k: string, signed: Revoked, next: Revoked, state: { revoked:
   return "lifted";
 }
 
-export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; limits?: Limits; freshStart?: boolean; now?: Date; run?: string }): void {
+export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; hashes: Hashes; repo?: string; limits?: Limits; freshStart?: boolean; now?: Date; run?: string }): void {
   const limits = o.limits ?? DEFAULT_LIMITS, now = (o.now ?? new Date()).getTime();
   if (next.kind !== "horizon.index" || next.schema !== 1) throw new GuardError("not an index payload");
   if (!prev && !o.freshStart) throw new GuardError("no previous signed index: a fresh start needs a maintainer's manual run");
+  // Before anything else: from here on every name and value is what it looks like, also in an error.
+  const problem = payloadProblem(next);
+  if (problem) throw new GuardError(problem);
   const want = (prev?.seq ?? 0) + 1;
   if (next.seq !== want) throw new GuardError(`seq ${Number(next.seq)} does not follow the previous index (${want - 1})`);
   const issued = Date.parse(next.issuedAt), expires = Date.parse(next.expiresAt);
   if (!(Math.abs(issued - now) <= SKEW_MS)) throw new GuardError("issuedAt is not now");
   if (!(expires > issued && expires - issued <= LIFETIME_DAYS * 86_400_000)) throw new GuardError("expiresAt is outside the index lifetime");
-  if (o.run && next.source?.run !== o.run) throw new GuardError("the payload was not built by this run");
+  if (o.run && next.source.run !== o.run) throw new GuardError("the payload was not built by this run");
+  if (o.repo && next.source.repo !== o.repo) throw new GuardError("the payload names another repository");
 
-  checkNames(next.mods);
   const mods = byName(next.mods, (m) => m.ident);
   const releases = new Map(next.mods.map((m) => [m.ident, byName(m.releases, (r) => r.rev, `${m.ident}@`)]));
   for (const m of prev?.mods ?? []) {
@@ -96,6 +88,8 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
       } else {
         if (r.revoked) throw new GuardError(`${k}: a new entry cannot arrive revoked`);
         if (!now?.review || approved(now) !== approved(r)) throw new GuardError(`${k}: not what the gateway approved`);
+        if (!sameFiles(r.files, now.files)) throw new GuardError(`${k}: its files are not the ones the gateway reports`);
+        if (!hashedAlike(o.hashes, k, r.archive.sha256, r.files)) throw new GuardError(`${k}: its file hashes are not the ones the hash job got`);
         added++;
       }
       count(revocation(k, was?.revoked ?? null, r.revoked, now));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
-import { type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
-import { checkSuccessor } from "../scripts/lib/successor.js";
+import { type Hashes, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
+import { checkSuccessor as realCheck } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
 const rel = (rev: string, over: Partial<Release> = {}): Release => ({
@@ -15,6 +15,13 @@ const index = (seq: number, mods: IndexPayload["mods"], o: Partial<IndexPayload>
 const prev = index(4, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0")] }]);
 /** The gateway's state for these mods: it approved them, and reports the same revocations and withdrawals; nothing is overturned. */
 const stateOf = (mods: IndexPayload["mods"], over: Partial<StateRelease> = {}): State => ({ mods: mods.map((m) => ({ ident: m.ident, revoked: m.revoked, releases: m.releases.map((r) => ({ ...r, ...over })) })) });
+/** What an honest hash job writes: here, what the payload says. */
+const hashesOf = (mods: IndexPayload["mods"]): Hashes => Object.fromEntries(mods.flatMap((m) => m.releases.map((r) => [`${m.ident}@${r.rev}`, { archive: r.archive.sha256, files: r.files }])));
+const checkSuccessor = (before: IndexPayload | null, next: IndexPayload, o: Omit<Parameters<typeof realCheck>[2], "hashes"> & { hashes?: Hashes }) => {
+  let hashes = {};
+  try { hashes = hashesOf(next.mods); } catch { /* a payload that is not one */ }
+  realCheck(before, next, { hashes, ...o });
+};
 const ok = (next: IndexPayload, o = {}) => checkSuccessor(prev, next, { now, run: "7", state: stateOf(next.mods), ...o });
 
 describe("the sign job's own check against the previous index", () => {
@@ -145,6 +152,44 @@ describe("the sign job's own check against the previous index", () => {
     expect(errorOf(() => ok(index(hostile as unknown as number, prev.mods)))).toBe("seq NaN does not follow the previous index (4)");
     const twice = { ident: hostile, revoked: null, releases: [] };
     expect(errorOf(() => ok(index(5, prev.mods), { state: { mods: [...stateOf(prev.mods).mods, twice, twice] } }))).toBe("not refused");
+  });
+
+  it("refuses a payload a launcher could not read, or with a field nobody writes", () => {
+    const with2 = (over: object) => index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), { ...rel("1.1.0"), ...over } as Release] }]);
+    const f = (path: string, sha = "b".repeat(64), size: unknown = 2) => ({ path, sha256: sha, size });
+    const bad: [string, object][] = [
+      ["hash that is none", { files: [f("pack.json", "zz")] }], ["upper case hash", { files: [f("pack.json", "B".repeat(64))] }], ["size that is none", { files: [f("pack.json", undefined, -1)] }],
+      ["order", { files: [f("b"), f("a")] }], ["repeated file", { files: [f("a"), f("a")] }], ["emoji order", { files: [f("\u{1F600}"), f("\uFF01")] }],
+      ["no files", { files: [] }], ["allFiles", { allFiles: { count: 1, sha256: "a".repeat(64) } }], ["authorSig", { authorSig: "x" }], ["createdAt", { createdAt: "x" }],
+      ["checkRun", { review: { ...rel("1").review, checkRun: "javascript:alert(1)" } }], ["checkRun type", { review: { ...rel("1").review, checkRun: 5 } }], ["builds", { builds: [1] }], ["withdrawn", { withdrawn: 1 }],
+    ];
+    for (const [what, over] of bad) {
+      const next = with2(over);
+      // even when the gateway and the hash job say the same
+      expect(() => ok(next), what).toThrow(/release 2 of oo\/aa has /);
+    }
+    expect(() => ok(with2({ files: [f("\uFF01"), f("\u{1F600}")] }))).not.toThrow();
+    // the launcher reads "nsfw" as another name of "adult"
+    for (const over of [{ nsfw: true }, { adult: false }, { x: 1 }]) expect(() => ok(index(5, [{ ...prev.mods[0]!, ...over } as never])), JSON.stringify(over)).toThrow(/oo\/aa has unknown, missing or invalid fields/);
+    expect(() => ok({ ...index(5, prev.mods), extra: 1 } as never)).toThrow(/not an index payload/);
+    // Date.parse takes these; the launcher does not
+    for (const issuedAt of ["Tue, 22 Dec 2026 12:00:00 GMT", "2026-12-22T13:00:00+01:00", "2026-12-22T12:00Z"]) expect(() => ok(index(5, prev.mods, { issuedAt }))).toThrow(/must be UTC timestamps/);
+    expect(() => ok(index(5, prev.mods), { repo: "y" })).toThrow(/another repository/);
+  });
+
+  it("takes the files of a new release only as the gateway listed them and the hash job hashed them", () => {
+    const code = { path: "a.dll", sha256: "c".repeat(64), size: 5 }, manifest = rel("1").files[0]!;
+    const next = (files: Release["files"]) => index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", { files })] }]);
+    const honest = next([code, manifest]);
+    const o = { state: stateOf(honest.mods), hashes: hashesOf(honest.mods) };
+    expect(() => ok(honest, o)).not.toThrow();
+    expect(() => ok(next([manifest]), o), "code left out").toThrow(/oo\/aa@1.1.0: its files are not the ones the gateway reports/);
+    expect(() => ok(next([{ ...code, size: 6 }, manifest]), o)).toThrow(/not the ones the gateway reports/);
+    expect(() => ok(next([{ ...code, sha256: "d".repeat(64) }, manifest]), o)).toThrow(/not the ones the hash job got/);
+    expect(() => ok(honest, { ...o, hashes: {} })).toThrow(/not the ones the hash job got/);
+    expect(() => ok(honest, { ...o, hashes: { "oo/aa@1.1.0": { archive: "e".repeat(64), files: [code, manifest] } } })).toThrow(/not the ones the hash job got/);
+    // what was signed before needs no hashes: it may not change at all
+    expect(() => ok(index(5, prev.mods), { hashes: {} })).not.toThrow();
   });
 
   it("accepts what the build job makes of the gateway's state: an added release, and lifted revocations", async () => {

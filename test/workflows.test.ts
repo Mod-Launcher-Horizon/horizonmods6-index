@@ -6,7 +6,19 @@ describe("the workflows", () => {
     for (const f of ["sign-index.yml", "check-release.yml"]) {
       const uses = [...readFileSync(`.github/workflows/${f}`, "utf8").matchAll(/download-artifact@[^\n]*\n(?:\s+continue-on-error:[^\n]*\n)?\s+with: ([^\n]*)/g)];
       expect(uses.length, f).toBeGreaterThan(0);
-      for (const [, w] of uses) expect(w, f).toMatch(/path: (in|signed) /);
+      for (const [, w] of uses) expect(w, f).toMatch(/path: (in|signed)(\/[a-z]+)? /);
     }
+  });
+
+  it("handle packs only in jobs without a token, and take the hash list's digest from a job output", () => {
+    const text = readFileSync(".github/workflows/sign-index.yml", "utf8");
+    const job = (name: string) => new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z]+:\\n|$(?![\\s\\S]))`, "m").exec(text)![1]!;
+    for (const [name, script] of [["hash", "hash-releases.ts"], ["build", "build-index.ts"]] as const) {
+      expect(job(name)).toContain(script);
+      expect(job(name)).toContain("permissions: { contents: read }");
+    }
+    // Any job can replace an artifact, so the artifact alone proves nothing about who wrote it.
+    expect(job("sign")).toContain("HASHES_SHA256: ${{ needs.hash.outputs.sha256 }}");
+    expect(job("sign")).toMatch(/needs: \[hash, build\]/);
   });
 });

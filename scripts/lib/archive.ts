@@ -1,6 +1,7 @@
 // Downloads a pinned pack and hashes it: the whole archive, and every entry (sorted by path).
 import { unzipSync } from "fflate";
 import { createHash } from "node:crypto";
+import { byPath } from "./shape.js";
 
 export const MAX_PACK = 100 * 1024 * 1024;
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -75,6 +76,6 @@ export function hashPack(bytes: Uint8Array, limits = PACK_LIMITS): Hashed {
   });
   const files = Object.entries(entries)
     .map(([path, b]) => ({ path, sha256: sha256(b), size: b.byteLength }))
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    .sort(byPath);
   return { archive: { sha256: sha256(bytes), size: bytes.byteLength }, files, entries };
 }

@@ -4,7 +4,7 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { download, hashPack } from "./lib/archive.js";
 import { type Envelope, verifyEnvelope } from "./lib/canon.js";
-import { DEFAULT_LIMITS, GuardError, buildIndex, guardReport, type State } from "./lib/build.js";
+import { DEFAULT_LIMITS, GuardError, type Hashes, buildIndex, guardReport, type State } from "./lib/build.js";
 import { runChecks } from "./lib/checks.js";
 import { gateway } from "./lib/gateway.js";
 
@@ -22,6 +22,7 @@ const escape = (s: string) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").repla
 const { payload, added, revoked, lifted, refused } = await buildIndex({
   previous: previous?.index ?? null, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
   limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
+  hashes: process.env.HASHES_FILE ? (JSON.parse(readFileSync(process.env.HASHES_FILE, "utf8")) as Hashes) : undefined,
   fetch: async (r, ident) => {
     // A release whose pack cannot be fetched from a repository (an upload held by the gateway, a moved repo) is left out of this index with a warning; one bad release must not stop the whole run.
     let pack: ReturnType<typeof hashPack>;

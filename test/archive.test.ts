@@ -60,4 +60,9 @@ describe("download size", () => {
     expect(pulled).toBeLessThan(10);
     expect((await readCapped(new Response(new Uint8Array(100)), 4096)).byteLength).toBe(100);
   });
+
+  it("lists files by UTF-8 bytes, as the launcher wants them", () => {
+    const names = ["pack.json", "\u{1F600}.png", "\uFF01.png", "Z.txt", "a.txt"];
+    expect(hashPack(zipSync(Object.fromEntries(names.map((n) => [n, enc("x")])))).files.map((f) => f.path)).toEqual(["Z.txt", "a.txt", "pack.json", "\uFF01.png", "\u{1F600}.png"]);
+  });
 });
