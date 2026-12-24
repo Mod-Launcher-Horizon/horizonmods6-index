@@ -99,7 +99,7 @@ export async function buildIndex(opts: {
       const got = await opts.fetch(s, m.ident);
       if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${shown(k)}: downloaded archive differs from the one reviewed`); continue; }
       if (!got.checksPassed) { refused.push(`${shown(k)}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
-      if (opts.hashes && !hashedAlike(opts.hashes, k, s.archive.sha256, got.files)) { refused.push(`${shown(k)}: the hash job got other hashes`); continue; }
+      if (opts.hashes && !hashedAlike(opts.hashes, k, s.archive.sha256, got.files)) { refused.push(`${shown(k)}: the hash job read other files or hashes from it than this one`); continue; }
       // A pack can declare a size its file does not have.
       if (!sameFiles(got.files, s.files)) { refused.push(`${shown(k)}: its files are not the ones the gateway listed for review`); continue; }
       const release: Release = {

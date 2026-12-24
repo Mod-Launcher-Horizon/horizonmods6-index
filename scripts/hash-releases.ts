@@ -3,7 +3,7 @@
 // the payload with this list, so a build job that a pack took over cannot put hashes of its own into the index.
 // Usage: tsx scripts/hash-releases.ts previous.json state.json hashes.json
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,10 @@ const hashes: Record<string, { archive: string; files: FileHash[] }> = {};
 const until = AbortSignal.timeout(DOWNLOADS_MS);
 const dir = mkdtempSync(join(tmpdir(), "hash-")), file = join(dir, "pack");
 let missed = 0;
-for (const { key, release } of newReleases(previous, JSON.parse(readFileSync(statePath, "utf8")) as State)) {
+const todo = newReleases(previous, JSON.parse(readFileSync(statePath, "utf8")) as State);
+// From another one every run: a few hosts that never answer use up the time, and must not do so before the same releases always.
+const first = randomInt(Math.max(todo.length, 1));
+for (const { key, release } of [...todo.slice(first), ...todo.slice(0, first)]) {
   try {
     const bytes = await download(release.archive.at, MAX_PACK, until);
     writeFileSync(file, bytes);
