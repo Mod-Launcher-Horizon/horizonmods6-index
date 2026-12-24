@@ -1,6 +1,11 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { PACK_LIMITS, hashPack, readCapped } from "../scripts/lib/archive.js";
+import { byPath } from "../scripts/lib/shape.js";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -59,5 +64,27 @@ describe("download size", () => {
     await expect(readCapped(new Response(body), 4096)).rejects.toThrow(/larger than 4096/);
     expect(pulled).toBeLessThan(10);
     expect((await readCapped(new Response(new Uint8Array(100)), 4096)).byteLength).toBe(100);
+  });
+
+  it("lists files by UTF-8 bytes, as the launcher wants them", () => {
+    const names = ["pack.json", "\u{1F600}.png", "\uFF01.png", "Z.txt", "a.txt"];
+    expect(hashPack(zipSync(Object.fromEntries(names.map((n) => [n, enc("x")])))).files.map((f) => f.path)).toEqual(["Z.txt", "a.txt", "pack.json", "\uFF01.png", "\u{1F600}.png"]);
+  });
+});
+
+describe("the hash job's own zip reader", () => {
+  const read = (bytes: Uint8Array) => {
+    const dir = mkdtempSync(join(tmpdir(), "zip-")), file = join(dir, "p");
+    writeFileSync(file, bytes);
+    try { return (JSON.parse(execFileSync("python3", ["-I", "scripts/hash-zip.py", file], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) as { path: string; sha256: string; size: number }[]).sort(byPath); }
+    finally { rmSync(dir, { recursive: true }); }
+  };
+  it("gets what fflate gets from an ordinary pack, and refuses links", () => {
+    const text = (s: string) => new TextEncoder().encode(s);
+    const zip = zipSync({ "pack.json": text("{}"), "art/": new Uint8Array(), "art/żółw 🎮.txt": text("x".repeat(5000)), "art/empty": new Uint8Array(), "art/stored": [text("abc"), { level: 0 }] });
+    expect(read(zip)).toEqual(hashPack(zip).files);
+    expect(read(zip)).toHaveLength(4);
+    expect(() => read(zipSync({ "a": [text("/etc/passwd"), { os: 3, attrs: 0o120777 << 16 }] }))).toThrow();
+    expect(() => read(text("not a zip"))).toThrow();
   });
 });

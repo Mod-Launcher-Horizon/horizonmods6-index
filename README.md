@@ -8,7 +8,7 @@ revoked; these workflows decide *what the bytes are*, and only they hold the sig
 | Workflow | Started by | Does |
 |---|---|---|
 | `check-release.yml` | the gateway, when a version is published | downloads the pack at its pinned commit, hashes it, runs the checks (`checkPack` v2, unlisted code, build output hashes, GitHub attestations, ClamAV), reports to `POST /internal/checks/:id` |
-| `sign-index.yml` | the gateway after an approval or revocation, and daily | **build** (no key): state from `GET /internal/index-state`, previous index from the gateway (never older than the one on the `published` branch), new releases downloaded and re-checked, guards; **sign** (environment `index-signing`, the only job with the key); **publish**: commit to `published`, `POST /internal/index` |
+| `sign-index.yml` | the gateway after an approval or revocation, and daily | **build** (no key): state from `GET /internal/index-state`, previous index from the gateway (never older than the one on the `published` branch), new releases downloaded and re-checked, guards; **hash** (no key): the files of new releases hashed a second time; **sign** (environment `index-signing`, the only job with the key); **publish**: commit to `published`, `POST /internal/index` |
 | `ci.yml` | pull requests | tests and typecheck |
 
 Every call to the gateway carries a GitHub Actions OIDC token: the gateway accepts only this repository, its `main`
@@ -22,10 +22,18 @@ Any of these fails the run, and the previous index stays live:
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
    Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
    what is waiting and what to do; until then nothing reaches players, not even other revocations.
-The sign job checks the result once more on its own (`scripts/lib/successor.ts`), against the gateway's state it reads itself:
-every revocation must be there exactly as reported, and withdrawals and 18+ marks are signed as they are at that moment. A revocation decided while the run is under way stops it: the gateway has already asked for the next run, which carries it.
+The sign job does not take the build job's word (`scripts/lib/successor.ts`). It reads the gateway's state itself and refuses a
+payload whose names, revocations or files are not what the gateway reports, whether made up or left out; a signed
+revocation still stays until two admins overturned it. Withdrawals and 18+ marks are signed as they are at that moment, so a creator
+who hides a mod during a run holds up nobody. A revocation decided between the two jobs stops that run. The gateway
+starts a run for every decision, so the next one carries it; if none follows, start `sign-index` by hand.
 
-A new release whose download differs from what was reviewed, or whose checks now fail, is left out (a warning), not signed.
+It also refuses fields it does not know and anything a launcher could not read (`scripts/lib/shape.ts`), because launchers refuse the
+whole index over one malformed release. The hashes of a new release's files must be the ones a separate **hash** job got, which
+does nothing with the packs but hash them, with another zip reader (`scripts/hash-releases.ts`, `scripts/hash-zip.py`). Each of the
+two jobs downloads for at most 5 minutes in all; a release that does not fit waits for the next run, so revocations do not.
+
+A new release whose download differs from what was reviewed, whose files are not the ones listed for review, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 
 ## Key custody

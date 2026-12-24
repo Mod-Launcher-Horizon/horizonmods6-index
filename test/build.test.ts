@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload } from "../scripts/lib/canon.js";
-import { type Fetched, GuardError, MassChangeError, type State, type StateRelease, buildIndex, guardReport } from "../scripts/lib/build.js";
+import { type Fetched, GuardError, MassChangeError, type State, type StateRelease, buildIndex, guardReport, newReleases } from "../scripts/lib/build.js";
 
 const h = (c: string) => c.repeat(64);
 const review = { approvedBy: "moda", approvedAt: "2026-12-17T09:00:00Z", checkRun: "https://github.com/o/i/actions/runs/1" };
@@ -117,6 +117,42 @@ describe("buildIndex", () => {
     const next = await build({ mods: [{ ident: "a/b", revoked: { at: "2026-12-17T12:00:00Z", reason: "malware" }, releases: [rel("1.0.0")] }] }, prev);
     expect(next.revoked).toEqual(["a/b"]);
     expect(next.payload.mods[0]!.revoked).toEqual({ at: "2026-12-17T12:00:00Z", reason: "malware" });
+  });
+
+  it("leaves out, and never signs, a release that would make launchers refuse the index or that differs from what was listed", async () => {
+    const state = (over: Partial<StateRelease> = {}, rev = "2.0.0"): State => ({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel(rev, h("b"), over)] }] });
+    const file = { path: "pack.json", sha256: h("f"), size: 2 };
+    const got = (files: Fetched["files"]) => async (r: StateRelease): Promise<Fetched> => (r.rev === "1.0.0" ? fetchOk(r) : { ...(await fetchOk(r)), files });
+    const cases: [State, Fetched["files"], RegExp][] = [
+      [state(), [{ ...file, size: 1 }], /not the ones the gateway listed/], // the pack declares a size its file does not have
+      [state(), [file, { ...file, path: "x.dll" }], /not the ones the gateway listed/],
+      [state({ files: [{ path: "b", size: 2 }, { path: "a", size: 2 }] }), [{ ...file, path: "b" }, { ...file, path: "a" }], /files that are not in order/],
+      [state({}, "2.0.0\n::error::hi"), [file], /an invalid name/],
+    ];
+    for (const [s, files, why] of cases) {
+      const r = await build(s, null, got(files));
+      expect(r.added).toEqual(["a/b@1.0.0"]);
+      expect(r.refused).toHaveLength(1);
+      expect(r.refused[0]).toMatch(why);
+      expect(r.refused[0]).not.toContain("\n");
+    }
+    // a link that is not a run's is dropped; the release is not
+    expect((await build(state({ review: { ...review, checkRun: "javascript:x" } }))).payload.mods[0]!.releases[1]!.review).toEqual({ ...review, checkRun: null });
+  });
+
+  it("takes only releases the hash job read alike, and tells that job which those are", async () => {
+    const state: State = { mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("2.0.0"), rel("3.0.0"), rel("4.0.0", h("a"), { review: null }), rel("5.0.0", h("a"), { revoked: { at: "x", reason: "y" } })] }] };
+    const files = (await fetchOk(rel("1.0.0"))).files, archive = h("a");
+    const run = (hashes: Record<string, { archive: string; files: Fetched["files"] }>) => buildIndex({ previous: null, state, now, run: "7", repo: "o/i", fetch: fetchOk, hashes });
+    const r = await run({ "a/b@1.0.0": { archive, files }, "a/b@2.0.0": { archive, files: [{ ...files[0]!, sha256: h("0") }] } });
+    expect(r.added).toEqual(["a/b@1.0.0"]);
+    expect(r.refused.filter((x) => x.includes("hash job"))).toHaveLength(2);
+    // one the hash job does not have is not even downloaded
+    const asked: string[] = [];
+    await buildIndex({ previous: null, state, now, run: "7", repo: "o/i", fetch: (x) => (asked.push(x.rev), fetchOk(x)), hashes: { "a/b@1.0.0": { archive, files } } });
+    expect(asked).toEqual(["1.0.0"]);
+    expect(newReleases(null, state).map((x) => x.key)).toEqual(["a/b@1.0.0", "a/b@2.0.0", "a/b@3.0.0"]);
+    expect(newReleases(r.payload, state).map((x) => x.key)).toEqual(["a/b@2.0.0", "a/b@3.0.0"]);
   });
 
   it("carries withdrawal both ways, unlike revocation", async () => {
