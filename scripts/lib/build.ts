@@ -22,9 +22,9 @@ export class MassChangeError extends GuardError {
 
 /** What the run's page tells the maintainers when a guard stopped it: until somebody acts, no approval and no revocation reaches players. */
 export function guardReport(e: GuardError): { title: string; text: string } {
-  // In a code block: these names come from the gateway and the page renders markdown.
   const waiting = "Nothing was signed. Until this is solved, no approval and no revocation reaches players, and every later run stops the same way.";
   if (!(e instanceof MassChangeError)) return { title: "The index was not updated: a guard stopped it", text: `${waiting}\n\n${e.message}\n\nThis guard can't be switched off: signed data changed or is missing. Find out why before anything else.` };
+  // The names are in a code block: they come from the gateway, and the page renders markdown.
   return {
     title: `The index was not updated: ${e.message}`,
     text: `${waiting}\n\nCheck in the admin panel (History) that people really decided all of these:\n\n\`\`\`text\n${e.entries.map((x) => `- ${shown(x)}\n`).join("")}\`\`\`\n\nIf they did, start sign-index by hand (Actions, sign-index, Run workflow) with allow_mass_change ticked. That works only for the people in the INDEX_MAINTAINERS variable. If they did not, somebody may have taken over the gateway: leave the index as it is.`,

@@ -1,7 +1,10 @@
 // The sign job's own check of what it is about to sign. The build job downloads untrusted packs, so the sign job does not take
 // its word: against the previous signed index it checks the rules that keep launchers safe (seq goes up by one, signed
 // entries never change, repeat or disappear, a sane validity window, no mass change), and against the gateway's state, which the
-// sign job reads itself, that a new release is what was approved and that two admins agreed to every revocation it lifts.
+// sign job reads itself, that a new release is what was approved, that two admins agreed to every revocation it lifts, and that
+// every revocation, 18+ mark and withdrawal is what the gateway reports: none made up and none left out. A decision made between
+// the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
+import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
 import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Limits, type Overturned, type State, type StateRelease, liftable } from "./build.js";
 
@@ -10,6 +13,18 @@ const SKEW_MS = 10 * 60_000;
 const fixed = (r: Release) => canonicalJson({ ...r, revoked: null, withdrawn: null });
 // What the gateway approved. Not checkRun: a check run again between the two jobs would change it.
 const approved = (r: Release | StateRelease) => canonicalJson({ channel: r.channel, builds: r.builds, archive: r.archive, by: r.review?.approvedBy ?? null, at: r.review?.approvedAt ?? null });
+const REV_RE = /^[0-9A-Za-z.+-]{1,256}$/;
+/** The payload's names go into errors, and from there into the run's log, where a line break could start a workflow command. */
+function checkNames(mods: IndexPayload["mods"]): void {
+  if (!Array.isArray(mods)) throw new GuardError("not an index payload");
+  mods.forEach((m, i) => {
+    if (typeof m?.ident !== "string" || !IDENT_RE.test(m.ident)) throw new GuardError(`mod ${i + 1} of the payload has an invalid name`);
+    if (!Array.isArray(m.releases)) throw new GuardError(`${m.ident} has no list of releases`);
+    m.releases.forEach((r, j) => {
+      if (typeof r?.rev !== "string" || !REV_RE.test(r.rev)) throw new GuardError(`release ${j + 1} of ${m.ident} has an invalid name`);
+    });
+  });
+}
 /** By name. Refuses a name listed twice: launchers read the first one, a Map keeps the last. */
 function byName<T>(list: T[], name: (x: T) => string, prefix = ""): Map<string, T> {
   const map = new Map<string, T>();
@@ -19,15 +34,24 @@ function byName<T>(list: T[], name: (x: T) => string, prefix = ""): Map<string, 
   }
   return map;
 }
-/** True when this revocation is lifted, which takes an overturn; a signed one never changes otherwise. */
-function isLifted(k: string, signed: Revoked, next: Revoked, state: { revoked: Revoked; overturned?: Overturned } | undefined): boolean {
-  if (!signed) return false;
-  if (next) {
-    if (canonicalJson(next) !== canonicalJson(signed)) throw new GuardError(`${k}: a signed revocation changed`);
-    return false;
+/**
+ * What this run does to a revocation. A signed one stays as it is until two admins overturned it, and is then lifted; without a
+ * signed one, it is what the gateway reports.
+ */
+function revocation(k: string, signed: Revoked, next: Revoked, state: { revoked: Revoked; overturned?: Overturned }): "lifted" | "revoked" | null {
+  const same = (a: Revoked, b: Revoked) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
+  if (!signed) {
+    if (!same(next, state.revoked)) throw new GuardError(`${k}: the revocation is not what the gateway reports`);
+    return next ? "revoked" : null;
   }
-  if (!state || !liftable(state.revoked, state.overturned, signed)) throw new GuardError(`${k}: a revocation is lifted without an overturn by two admins`);
-  return true;
+  const lift = liftable(state.revoked, state.overturned, signed);
+  if (next) {
+    if (!same(next, signed)) throw new GuardError(`${k}: a signed revocation changed`);
+    if (lift) throw new GuardError(`${k}: a revocation two admins overturned is not lifted`);
+    return null;
+  }
+  if (!lift) throw new GuardError(`${k}: a revocation is lifted without an overturn by two admins`);
+  return "lifted";
 }
 
 export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; limits?: Limits; freshStart?: boolean; now?: Date; run?: string }): void {
@@ -35,49 +59,47 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   if (next.kind !== "horizon.index" || next.schema !== 1) throw new GuardError("not an index payload");
   if (!prev && !o.freshStart) throw new GuardError("no previous signed index: a fresh start needs a maintainer's manual run");
   const want = (prev?.seq ?? 0) + 1;
-  if (next.seq !== want) throw new GuardError(`seq ${next.seq} does not follow the previous index (${want - 1})`);
+  if (next.seq !== want) throw new GuardError(`seq ${Number(next.seq)} does not follow the previous index (${want - 1})`);
   const issued = Date.parse(next.issuedAt), expires = Date.parse(next.expiresAt);
   if (!(Math.abs(issued - now) <= SKEW_MS)) throw new GuardError("issuedAt is not now");
   if (!(expires > issued && expires - issued <= LIFETIME_DAYS * 86_400_000)) throw new GuardError("expiresAt is outside the index lifetime");
   if (o.run && next.source?.run !== o.run) throw new GuardError("the payload was not built by this run");
 
+  checkNames(next.mods);
   const mods = byName(next.mods, (m) => m.ident);
   const releases = new Map(next.mods.map((m) => [m.ident, byName(m.releases, (r) => r.rev, `${m.ident}@`)]));
-  const stateMod = (ident: string) => o.state.mods.find((m) => m.ident === ident);
-  const stateRelease = (ident: string, rev: string) => stateMod(ident)?.releases.find((r) => r.rev === rev);
-  const seen = new Set<string>();
-  let revoked = 0, lifted = 0, marks = 0;
   for (const m of prev?.mods ?? []) {
-    const now = mods.get(m.ident);
-    if (!now) throw new GuardError(`${m.ident} disappeared from the index`);
-    if (!!m.adult !== !!now.adult) {
-      if (!!now.adult !== !!stateMod(m.ident)?.adult) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
-      marks++;
-    }
-    if (isLifted(m.ident, m.revoked, now.revoked, stateMod(m.ident))) lifted++;
-    if (!m.revoked && now.revoked) revoked++;
-    const rels = releases.get(m.ident)!;
+    if (!mods.has(m.ident)) throw new GuardError(`${m.ident} disappeared from the index`);
+    for (const r of m.releases) if (!releases.get(m.ident)!.has(r.rev)) throw new GuardError(`${m.ident}@${r.rev} disappeared from the index`);
+  }
+  const signed = new Map((prev?.mods ?? []).map((m) => [m.ident, m]));
+  // A name that is not one matches nothing in the payload, and must not get into an error either.
+  const state = byName(o.state.mods.filter((m) => IDENT_RE.test(m.ident)), (m) => m.ident);
+  // Nothing of it was ever signed, but a revocation of the whole mod is an entry all the same.
+  for (const m of state.values()) if (m.revoked && !mods.has(m.ident)) throw new GuardError(`${m.ident}: a revocation the gateway reports is left out`);
+
+  let revoked = 0, lifted = 0, marks = 0, added = 0;
+  const count = (c: ReturnType<typeof revocation>) => { if (c === "lifted") lifted++; else if (c) revoked++; };
+  for (const m of next.mods) {
+    const old = signed.get(m.ident), s = state.get(m.ident);
+    if (!s) throw new GuardError(`${m.ident}: the gateway does not report this mod`);
+    count(revocation(m.ident, old?.revoked ?? null, m.revoked, s));
+    if ((m.adult ?? false) !== (s.adult === true)) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
+    if (old && !!old.adult !== !!m.adult) marks++;
+    const reported = byName(s.releases.filter((r) => REV_RE.test(r.rev)), (r) => r.rev, `${m.ident}@`);
     for (const r of m.releases) {
       const k = `${m.ident}@${r.rev}`;
-      const n = rels.get(r.rev);
-      if (!n) throw new GuardError(`${k} disappeared from the index`);
-      if (fixed(n) !== fixed(r)) throw new GuardError(`${k}: signed data changed`);
-      if (isLifted(k, r.revoked, n.revoked, stateRelease(m.ident, r.rev))) lifted++;
-      if (!r.revoked && n.revoked) revoked++;
-      seen.add(k);
-    }
-  }
-  let added = 0;
-  for (const m of next.mods) {
-    if (!prev?.mods.some((p) => p.ident === m.ident)) {
-      if (m.revoked) revoked++;
-      if (!!m.adult !== !!stateMod(m.ident)?.adult) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
-    }
-    for (const r of m.releases) if (!seen.has(`${m.ident}@${r.rev}`)) {
-      if (r.revoked) throw new GuardError(`${m.ident}@${r.rev}: a new entry cannot arrive revoked`);
-      const s = stateRelease(m.ident, r.rev);
-      if (!s?.review || approved(s) !== approved(r)) throw new GuardError(`${m.ident}@${r.rev}: not what the gateway approved`);
-      added++;
+      const was = old?.releases.find((x) => x.rev === r.rev), now = reported.get(r.rev);
+      if (was) {
+        if (fixed(r) !== fixed(was)) throw new GuardError(`${k}: signed data changed`);
+        if (!now) throw new GuardError(`${k}: the gateway does not report this release`);
+      } else {
+        if (r.revoked) throw new GuardError(`${k}: a new entry cannot arrive revoked`);
+        if (!now?.review || approved(now) !== approved(r)) throw new GuardError(`${k}: not what the gateway approved`);
+        added++;
+      }
+      count(revocation(k, was?.revoked ?? null, r.revoked, now));
+      if ((r.withdrawn ?? false) !== !!now.withdrawn) throw new GuardError(`${k}: withdrawn is not what the gateway reports`);
     }
   }
   if (limits.allowMassChange) return;

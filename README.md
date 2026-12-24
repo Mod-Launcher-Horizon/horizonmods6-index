@@ -22,6 +22,11 @@ Any of these fails the run, and the previous index stays live:
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
    Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
    what is waiting and what to do; until then nothing reaches players, not even other revocations.
+The sign job does not take the build job's word (`scripts/lib/successor.ts`). It reads the gateway's state itself and refuses a
+payload whose names, revocations, 18+ marks or withdrawals are not what the gateway reports, whether made up or left out; a signed
+revocation still stays until two admins overturned it. A decision made between the two jobs therefore stops that run. The gateway
+starts a run for every decision, so the next one carries it; if none follows, start `sign-index` by hand.
+
 A new release whose download differs from what was reviewed, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 

@@ -15,7 +15,9 @@ const keys = JSON.parse(readFileSync("keys/index-public.json", "utf8")) as Recor
 const prevRaw = readFileSync(prevPath, "utf8").trim();
 const previous = prevRaw && prevRaw !== "{}" ? (JSON.parse(prevRaw) as Envelope) : null;
 if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the previous signed index does not verify: stop and investigate");
-const index = JSON.parse(readFileSync(inPath, "utf8"));
+let index;
+// The parser's own error quotes the file, which must not get into the log as it is.
+try { index = JSON.parse(readFileSync(inPath, "utf8")); } catch { throw new Error("the payload is not readable JSON"); }
 checkSuccessor(previous?.index ?? null, index, {
   state: JSON.parse(readFileSync(statePath, "utf8")) as State,
   limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
