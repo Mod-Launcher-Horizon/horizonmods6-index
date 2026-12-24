@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { PACK_LIMITS, hashPack, readCapped } from "../scripts/lib/archive.js";
+import { runChecks } from "../scripts/lib/checks.js";
 import { byPath } from "../scripts/lib/shape.js";
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -69,6 +70,26 @@ describe("download size", () => {
   it("lists files by UTF-8 bytes, as the launcher wants them", () => {
     const names = ["pack.json", "\u{1F600}.png", "\uFF01.png", "Z.txt", "a.txt"];
     expect(hashPack(zipSync(Object.fromEntries(names.map((n) => [n, enc("x")])))).files.map((f) => f.path)).toEqual(["Z.txt", "a.txt", "pack.json", "\uFF01.png", "\u{1F600}.png"]);
+  });
+});
+
+describe("file names a zip does not mark as UTF-8", () => {
+  /** The same zip without the mark on any entry. */
+  const unmark = (zip: Uint8Array) => {
+    const b = zip.slice(), v = new DataView(b.buffer);
+    for (let i = 0; i + 4 <= b.length; i++) {
+      const sig = v.getUint32(i, true), at = sig === 0x04034b50 ? i + 6 : sig === 0x02014b50 ? i + 8 : 0;
+      if (at) v.setUint16(at, v.getUint16(at, true) & ~0x800, true);
+    }
+    return b;
+  };
+  it("are noticed, because every reader guesses them in its own way", () => {
+    const accents = zipSync({ "art/a.txt": enc("a"), "art/żółw.txt": enc("b") }, { comment: "x" } as object), plain = zipSync({ "art/a.txt": enc("a") });
+    expect(hashPack(accents).unmarkedNames).toBe(false);
+    expect(hashPack(unmark(accents)).unmarkedNames).toBe(true);
+    expect(hashPack(unmark(plain)).unmarkedNames).toBe(false);
+    expect(runChecks(hashPack(unmark(accents)), { ident: "a/b", rev: "1.0.0" }).errors.map((e) => e.code)).toContain("names_not_utf8");
+    expect(runChecks(hashPack(accents), { ident: "a/b", rev: "1.0.0" }).errors.map((e) => e.code)).not.toContain("names_not_utf8");
   });
 });
 

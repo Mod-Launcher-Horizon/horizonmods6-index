@@ -7,8 +7,8 @@ import type { Hashed } from "./archive.js";
 export type Finding = { code: string; message: string; path?: string };
 export type CheckResult = { errors: Finding[]; flags: Finding[]; attest: { file: string; sha256: string; workflow: string; repo: string }[] };
 
-/** What Windows or Linux runs or loads, by name; `libx.so.1` is a library too. */
-const CODE_EXT = /\.(dll|asi|exe|sys|scr|com|bat|cmd|ps1|vbs|so|sh|run|appimage|desktop)$|\.so(\.\d+)+$/i;
+/** What Windows or Linux runs, installs or loads, by name; `libx.so.1` is a library too. The same list as in the gateway (policy.ts) and the launcher (core/index.rs). */
+const CODE_EXT = /\.(dll|asi|exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|so|sh|run|appimage|desktop|appx|msix)$|\.so(\.\d+)+$/i;
 
 /** A Windows or Linux program by its first bytes, whatever it is called. */
 function isProgram(b: Uint8Array): boolean {
@@ -20,6 +20,7 @@ function isProgram(b: Uint8Array): boolean {
 
 export function runChecks(pack: Hashed, expect: { ident: string; rev: string }): CheckResult {
   const errors: Finding[] = [], flags: Finding[] = [], attest: CheckResult["attest"] = [];
+  if (pack.unmarkedNames) errors.push({ code: "names_not_utf8", message: "the zip has file names with accents or other special letters that are not marked as UTF-8, and programs read those differently: pack it again with another zip program, or use plain names" });
   for (const f of pack.files) if (!isSafeRelPath(f.path)) errors.push({ code: "unsafe_path", message: "unsafe file name", path: f.path });
   const raw = pack.entries["pack.json"];
   if (!raw) return { errors: [...errors, { code: "no_manifest", message: "pack.json is missing" }], flags, attest };
