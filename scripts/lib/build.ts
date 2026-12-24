@@ -24,7 +24,7 @@ const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
  * forgetting a revocation changes nothing, and an overturn older than the revocation (a stale decision left from an earlier
  * round) cannot lift a later revocation: that would need a fresh two-admin decision.
  */
-const liftable = (now: Revoked, o: Overturned | undefined, signed: Revoked) =>
+export const liftable = (now: Revoked, o: Overturned | undefined, signed: Revoked) =>
   !now && !!o && !!o.askedBy && !!o.approvedBy && o.askedBy !== o.approvedBy && (!signed || Date.parse(o.at) > Date.parse(signed.at));
 
 export async function buildIndex(opts: {
@@ -71,7 +71,8 @@ export async function buildIndex(opts: {
     const before = prevModRevoked.get(m.ident) ?? null;
     const liftMod = !!before && liftable(m.revoked, m.overturned, before);
     if (liftMod) lifted.push(m.ident);
-    if (releases.length || m.revoked || (before && !liftMod)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, releases });
+    // A mod once signed stays listed, or the next index is refused as one that lost an entry.
+    if (releases.length || m.revoked || prevModRevoked.has(m.ident)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? m.revoked, releases });
   }
 
   // Guard 2: entries never disappear (revoked ones included).

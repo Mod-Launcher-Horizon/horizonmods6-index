@@ -1,0 +1,63 @@
+import { zipSync } from "fflate";
+import { describe, expect, it } from "vitest";
+import { PACK_LIMITS, hashPack, readCapped } from "../scripts/lib/archive.js";
+
+const enc = (s: string) => new TextEncoder().encode(s);
+
+describe("hashPack limits (the gateway's upload limits)", () => {
+  it("opens an ordinary pack", () => {
+    const h = hashPack(zipSync({ "pack.json": enc("{}"), "files/a.txt": enc("hello") }));
+    expect(h.files.map((f) => f.path)).toEqual(["files/a.txt", "pack.json"]);
+  });
+
+  it("refuses a zip bomb before inflating it", () => {
+    const bomb = zipSync({ "pack.json": enc("{}"), "big.bin": new Uint8Array(4 * 1024 * 1024) }, { level: 9 });
+    expect(() => hashPack(bomb)).toThrow(/compressed too far/);
+  });
+
+  it("refuses too many entries and too much unpacked data", () => {
+    const many = zipSync(Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`f${i}.txt`, enc("x")])));
+    expect(() => hashPack(many, { ...PACK_LIMITS, entries: 5 })).toThrow(/more than 5 entries/);
+    const two = zipSync({ "a.txt": enc("x".repeat(600)), "b.txt": enc("y".repeat(600)) }, { level: 0 });
+    expect(() => hashPack(two, { ...PACK_LIMITS, unpackedBytes: 1000 })).toThrow(/larger than 1000 bytes when unpacked/);
+    expect(() => hashPack(two, { ...PACK_LIMITS, entryBytes: 500 })).toThrow(/a.txt is larger than 500 bytes/);
+  });
+});
+
+describe("hashPack names and links", () => {
+  // A zip with two entries of one name, built by hand: zipSync takes an object, which cannot hold a name twice.
+  const twice = () => {
+    const one = zipSync({ "a.txt": enc("first") }, { level: 0 }), two = zipSync({ "a.txt": enc("other") }, { level: 0 });
+    const local = (z: Uint8Array) => z.subarray(0, new DataView(z.buffer, z.byteOffset).getUint32(z.length - 6, true));
+    const central = (z: Uint8Array) => z.subarray(new DataView(z.buffer, z.byteOffset).getUint32(z.length - 6, true), z.length - 22);
+    const l1 = local(one), l2 = local(two), c1 = central(one), c2 = new Uint8Array(central(two));
+    new DataView(c2.buffer).setUint32(42, l1.length, true); // the second entry's local header comes after the first
+    const end = new Uint8Array(22), dv = new DataView(end.buffer);
+    dv.setUint32(0, 0x06054b50, true); dv.setUint16(8, 2, true); dv.setUint16(10, 2, true);
+    dv.setUint32(12, c1.length + c2.length, true); dv.setUint32(16, l1.length + l2.length, true);
+    const out = new Uint8Array(l1.length + l2.length + c1.length + c2.length + 22);
+    let at = 0;
+    for (const p of [l1, l2, c1, c2, end]) (out.set(p, at), (at += p.length));
+    return out;
+  };
+
+  it("refuses an entry that is in the pack twice", () => {
+    expect(() => hashPack(twice())).toThrow(/twice/);
+  });
+
+  it("refuses __proto__ and links", () => {
+    expect(() => hashPack(zipSync(Object.fromEntries([["__proto__", enc("x")]])))).toThrow(/not an allowed name/);
+    const link = zipSync({ "l": [enc("target"), { os: 3, attrs: 0o120777 << 16 }] } as never);
+    expect(() => hashPack(link)).toThrow(/is a link/);
+  });
+});
+
+describe("download size", () => {
+  it("stops reading a body as soon as it is too big", async () => {
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({ pull(c) { pulled++; c.enqueue(new Uint8Array(1024)); if (pulled > 50) c.close(); } });
+    await expect(readCapped(new Response(body), 4096)).rejects.toThrow(/larger than 4096/);
+    expect(pulled).toBeLessThan(10);
+    expect((await readCapped(new Response(new Uint8Array(100)), 4096)).byteLength).toBe(100);
+  });
+});

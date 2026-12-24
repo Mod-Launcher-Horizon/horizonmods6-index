@@ -37,3 +37,22 @@ describe("release checks", () => {
     expect(runChecks(pack(v2({ features: { network: true } })), { ident: "nova/dusk", rev: "1.0.0" }).flags.map((f) => f.code)).toEqual(["network_declared"]);
   });
 });
+
+describe("attestations", () => {
+  const build = (b: Record<string, unknown>) => v2({ source: { ...v2().source, build: { ...v2().source.build, ...b } } });
+  it("treat a SLSA claim, which nothing verifies yet, like no attestation: flagged for a rebuild, never listed as verified", () => {
+    const r = runChecks(pack(build({ attestation: "slsa" })), { ident: "nova/dusk", rev: "1.0.0" });
+    expect(r.attest).toEqual([]);
+    expect(r.flags.map((f) => f.code)).toContain("needs_rebuild");
+  });
+
+  it("only send a plain repository and workflow file name on to gh", () => {
+    const codes = (b: Record<string, unknown>, repo = "https://github.com/nova/dusk") =>
+      runChecks(pack({ ...build(b), source: { ...build(b).source, repo } }), { ident: "nova/dusk", rev: "1.0.0" }).errors.map((e) => e.code);
+    expect(codes({ workflow: ".*" })).toContain("attestation_source");
+    expect(codes({ workflow: ".github/workflows/a|b.yml" })).toContain("attestation_source");
+    expect(codes({}, "https://github.com/nova/dusk/../x")).toContain("attestation_source");
+    expect(codes({})).not.toContain("attestation_source");
+  });
+});
+
