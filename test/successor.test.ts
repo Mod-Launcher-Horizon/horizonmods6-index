@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
 import { type Hashes, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
-import { checkSuccessor as realCheck } from "../scripts/lib/successor.js";
+import { checkSuccessor as realCheck, issuedNow } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
 const rel = (rev: string, over: Partial<Release> = {}): Release => ({
@@ -215,5 +215,13 @@ describe("the sign job's own check against the previous index", () => {
     // what the index does have still has to match
     payload.mods[1]!.revoked!.reason = "other";
     expect(() => ok(payload, { state })).toThrow(/not what the gateway reports/);
+  });
+
+  it("signs a payload whose build took long: the time is that of the signing", () => {
+    const slow = index(5, prev.mods, { issuedAt: "2026-12-22T09:00:00Z", expiresAt: "2027-01-05T09:00:00Z" });
+    expect(() => ok(slow)).toThrow(/issuedAt/);
+    const signed = issuedNow(slow, now);
+    expect([signed.issuedAt, signed.expiresAt]).toEqual(["2026-12-22T12:00:00Z", "2027-01-05T12:00:00Z"]);
+    expect(() => ok(signed)).not.toThrow();
   });
 });

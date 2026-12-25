@@ -21,4 +21,12 @@ describe("the workflows", () => {
     expect(job("sign")).toContain("HASHES_SHA256: ${{ needs.hash.outputs.sha256 }}");
     expect(job("sign")).toMatch(/needs: \[hash, build\]/);
   });
+
+  it("pass on only files the job that made them vouches for", () => {
+    const y = readFileSync(".github/workflows/sign-index.yml", "utf8");
+    const job = (name: string) => y.split(/\n  (?=[a-z]+:\n)/).find((j) => j.startsWith(`${name}:\n`))!;
+    for (const name of ["hash", "build", "sign"]) expect(job(name), name).toMatch(/outputs: \{ sha256: "\$\{\{ steps\.sum\.outputs\.sha256 }}" }[\s\S]*id: sum\n\s+run: echo "sha256=/);
+    expect(job("sign")).toContain("PAYLOAD_SHA256: ${{ needs.build.outputs.sha256 }}");
+    for (const name of ["publish", "mirror"]) expect(job(name), name).toMatch(/needs: [^\n]*sign[\s\S]*needs\.sign\.outputs\.sha256[\s\S]*sha256sum --check --strict/);
+  });
 });

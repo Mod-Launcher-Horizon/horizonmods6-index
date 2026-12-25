@@ -35,7 +35,7 @@ export function guardReport(e: GuardError): { title: string; text: string } {
 /** A mod or release name as it may be shown to a maintainer. The gateway chose it, and guard 3 is there for one somebody took over. */
 const shown = (x: string) => (/^[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}(@[0-9A-Za-z.+-]{1,64})?$/.test(x) ? x : `<invalid name, ${x.length} characters>`);
 const key = (ident: string, rev: string) => `${ident}@${rev}`;
-const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+export const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
 /**
  * A signed revocation is lifted only when the gateway no longer reports it and reports instead an overturn that two different
  * admins agreed on (one asked, another approved) and that is newer than the revocation being lifted. The gateway merely

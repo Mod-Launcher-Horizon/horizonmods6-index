@@ -72,6 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: { contents: read }
+    outputs: { sha256: "${{ steps.sum.outputs.sha256 }}" }   # as in the hash job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -88,6 +89,8 @@ jobs:
           STATE_FILE: in/state.json
           HASHES_FILE: in/hashes/hashes.json
           ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
+      - id: sum
+        run: echo "sha256=$(sha256sum payload.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: payload, path: payload.json }
   sign:
@@ -95,6 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: index-signing
     permissions: { contents: read, id-token: write }
+    outputs: { sha256: "${{ steps.sum.outputs.sha256 }}" }   # as in the hash job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -120,9 +124,12 @@ jobs:
       - run: pnpm tsx scripts/sign-index.ts previous.json state.json in/hashes/hashes.json in/payload/payload.json index.json
         env:
           HASHES_SHA256: ${{ needs.hash.outputs.sha256 }}
+          PAYLOAD_SHA256: ${{ needs.build.outputs.sha256 }}
           ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
           FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}
       - run: pnpm tsx scripts/verify-index.ts index.json
+      - id: sum
+        run: echo "sha256=$(sha256sum index.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: signed, path: index.json }
   publish:
@@ -135,6 +142,9 @@ jobs:
         with: { submodules: recursive, persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: signed, path: signed }
+      - name: The file the sign job wrote, not one another job put in its place
+        env: { SHA256: "${{ needs.sign.outputs.sha256 }}" }
+        run: echo "$SHA256  signed/index.json" | sha256sum --check --strict
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
@@ -143,13 +153,16 @@ jobs:
         env: { GATEWAY: "${{ vars.GATEWAY }}" }
   mirror:
     # A public copy on the published branch. The only job with a write token, and it installs and runs nothing.
-    needs: publish
+    needs: [sign, publish]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: signed, path: signed }
+      - name: The file the sign job wrote, not one another job put in its place
+        env: { SHA256: "${{ needs.sign.outputs.sha256 }}" }
+        run: echo "$SHA256  signed/index.json" | sha256sum --check --strict
       - name: Commit to the published branch
         env: { REASON: "${{ inputs.reason }}" }
         run: |
