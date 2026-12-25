@@ -2,6 +2,7 @@
 import { unzipSync } from "fflate";
 import { createHash } from "node:crypto";
 import { byPath } from "./shape.js";
+import { type NameProblem, nameProblem } from "./zip-names.js";
 
 export const MAX_PACK = 100 * 1024 * 1024;
 const DOWNLOAD_MS = 60_000;
@@ -51,24 +52,7 @@ export async function readCapped(res: Response, max: number): Promise<Uint8Array
   return bytes;
 }
 
-export type Hashed = { archive: { sha256: string; size: number }; files: { path: string; sha256: string; size: number }[]; entries: Record<string, Uint8Array>; unmarkedNames?: boolean };
-
-/**
- * Whether the zip holds a name with letters beyond ASCII that it does not mark as UTF-8. Every reader guesses such a name in its
- * own way (fflate Latin-1, Python and the launcher code page 437), so players would not get the files the index names.
- */
-export function hasUnmarkedNames(b: Uint8Array): boolean {
-  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  let end = b.length - 22;
-  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
-  if (end < 0) return false;
-  for (let at = v.getUint32(end + 16, true); at + 46 <= b.length && v.getUint32(at, true) === 0x02014b50;) {
-    const name = b.subarray(at + 46, at + 46 + v.getUint16(at + 28, true));
-    if (!(v.getUint16(at + 8, true) & 0x800) && name.some((c) => c > 0x7f)) return true;
-    at += 46 + name.length + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
-  }
-  return false;
-}
+export type Hashed = { archive: { sha256: string; size: number }; files: { path: string; sha256: string; size: number }[]; entries: Record<string, Uint8Array>; nameProblem?: NameProblem | null };
 
 /** The limits the gateway applies when a pack is uploaded (gateway src/intake.ts PACK_LIMITS): no accepted pack goes past them. */
 export const PACK_LIMITS = { entries: 10_000, unpackedBytes: 4 * 1024 ** 3, entryBytes: 2 * 1024 ** 3, ratio: 200, ratioFloor: 1024 * 1024 };
@@ -99,5 +83,5 @@ export function hashPack(bytes: Uint8Array, limits = PACK_LIMITS): Hashed {
   const files = Object.entries(entries)
     .map(([path, b]) => ({ path, sha256: sha256(b), size: b.byteLength }))
     .sort(byPath);
-  return { archive: { sha256: sha256(bytes), size: bytes.byteLength }, files, entries, unmarkedNames: hasUnmarkedNames(bytes) };
+  return { archive: { sha256: sha256(bytes), size: bytes.byteLength }, files, entries, nameProblem: nameProblem(bytes) };
 }

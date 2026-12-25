@@ -53,6 +53,8 @@ describe("release checks", () => {
     // Windows drops the dot, and it would be a script
     expect(codes(pack(v2(), { "files/x.bat.": enc("x") }))).toEqual(["unsafe_path"]);
     expect(codes(pack(v2({ place: [{ src: "native/", dest: "game:/horizon/plugins/dusk./" }] })))).toContain("schema");
+    // pack.json names count too
+    for (const dest of ["game:/horizon/./dusk/", "game:/horizon/COM²/", "game:/horizon/conin$/"]) expect(codes(pack(v2({ place: [{ src: "native/", dest }] }))), dest).toEqual(["unsafe_path"]);
     expect(codes(pack(v2(), { "files/auxiliary.txt": enc("x") }))).toEqual([]);
   });
   it("flag schema 1 packs with code and review notes for the reviewer", () => {

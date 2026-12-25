@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { PACK_LIMITS, hashPack, readCapped } from "../scripts/lib/archive.js";
 import { runChecks } from "../scripts/lib/checks.js";
 import { byPath } from "../scripts/lib/shape.js";
+import { nameProblem } from "../scripts/lib/zip-names.js";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -85,11 +86,40 @@ describe("file names a zip does not mark as UTF-8", () => {
   };
   it("are noticed, because every reader guesses them in its own way", () => {
     const accents = zipSync({ "art/a.txt": enc("a"), "art/żółw.txt": enc("b") }, { comment: "x" } as object), plain = zipSync({ "art/a.txt": enc("a") });
-    expect(hashPack(accents).unmarkedNames).toBe(false);
-    expect(hashPack(unmark(accents)).unmarkedNames).toBe(true);
-    expect(hashPack(unmark(plain)).unmarkedNames).toBe(false);
+    expect(hashPack(accents).nameProblem).toBeNull();
+    expect(hashPack(unmark(accents)).nameProblem?.code).toBe("names_not_utf8");
+    expect(hashPack(unmark(plain)).nameProblem).toBeNull();
     expect(runChecks(hashPack(unmark(accents)), { ident: "a/b", rev: "1.0.0" }).errors.map((e) => e.code)).toContain("names_not_utf8");
     expect(runChecks(hashPack(accents), { ident: "a/b", rev: "1.0.0" }).errors.map((e) => e.code)).not.toContain("names_not_utf8");
+  });
+});
+
+describe("names the launcher would not install, or another program reads differently", () => {
+  const code = (names: string[]) => hashPack(zipSync(Object.fromEntries(names.map((n) => [n, n.endsWith("/") ? new Uint8Array() : enc("x")])))).nameProblem?.code ?? null;
+  it("are refused by the launcher's own rules, folders included", () => {
+    for (const n of ["./a.txt", "a/./b", "../a", "a//b", "/a", "a\\b", "COM².txt", "a/lpt0", "CONIN$", "conout$.log", "nul .txt", "x.bat.", "aux/", "a/b?", "a\u0001"]) expect(code([n]), n).toBe("unsafe_path");
+    for (const n of ["a/com10", "console.txt", "nul_x", "a/com⁴", "x nul.txt", "art/", ".hidden", "żółw 🎮.txt"]) expect(code([n]), n).toBeNull();
+  });
+  it("are refused when Windows takes two of them for one", () => {
+    expect(code(["A.txt", "a.txt"])).toBe("same_name");
+    expect(code(["Art/", "art/"])).toBe("same_name");
+    expect(code(["x", "X/y"])).toBe("same_name");
+    expect(code(["Art/x", "art/y", "art/"])).toBeNull(); // one folder, two files
+  });
+  it("are refused when the zip hides a second name for a file", () => {
+    const second = (name: string) => new Uint8Array([1, 0, 0, 0, 0, ...enc(name)]);
+    const zip = (name: string) => zipSync({ "a.txt": [enc("x"), { extra: { 0x7075: second(name) } }] });
+    expect(hashPack(zip("evil.bat")).nameProblem).toMatchObject({ code: "hidden_name", path: "a.txt" });
+    expect(hashPack(zip("a.txt")).nameProblem).toBeNull();
+    // another name in the header before the data than in the list at the end
+    const b = zipSync({ "a.txt": enc("x") }); b.set(enc("b"), 30);
+    expect(hashPack(b).nameProblem?.code).toBe("hidden_name");
+  });
+  it("are refused when the zip has something before it or in between", () => {
+    const zip = zipSync({ "a.txt": enc("x") });
+    expect(nameProblem(new Uint8Array([...enc("junk"), ...zip]))?.code).toBe("zip_layout");
+    expect(nameProblem(enc("not a zip, but long enough to look at"))?.code).toBe("zip_layout");
+    for (let n = 0; n < zip.length; n++) expect(() => nameProblem(zip.slice(0, n))).not.toThrow();
   });
 });
 
