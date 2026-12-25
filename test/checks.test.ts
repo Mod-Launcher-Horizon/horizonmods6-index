@@ -45,6 +45,12 @@ describe("release checks", () => {
     const entry = [{ file: "native/dusk.dll", kind: "pulse" }, { file: "native/dusk.so", kind: "pulse" }];
     expect(codes({ "native/dusk.so": elf }, { entry }).filter((c) => c.startsWith("unlisted"))).toEqual([]);
   });
+  it("fail on files Windows reads by itself and on scripts, also when the manifest lists them", () => {
+    const codes = (extra: Record<string, Uint8Array>, over = {}) => runChecks(pack(v2(over), extra), { ident: "nova/dusk", rev: "1.0.0" }).errors.map((e) => `${e.code} ${e.path}`);
+    for (const name of ["native/x.url", "native/x.SCF", "native/x.library-ms", "native/x.searchConnector-ms", "native/x.theme", "native/x.chm", "native/x.msc", "native/desktop.ini"]) expect(codes({ [name]: enc("x") }), name).toEqual([`blocked_type ${name}`]);
+    expect(codes({ "native/settings.ini": enc("x"), "native/my-desktop.ini": enc("x"), "native/x.url.txt": enc("x") })).toEqual([]);
+    for (const to of ["x.bat", "x.lnk", "x.exe", "desktop.ini"]) expect(codes({}, { place: [{ src: "native/dusk.dll", dest: `game:/horizon/plugins/${to}` }] }), to).toContain("blocked_type native/dusk.dll");
+  });
   it("fail on file names and place targets Windows cannot store, which the launcher would refuse", () => {
     const codes = (p: ReturnType<typeof pack>) => runChecks(p, { ident: "nova/dusk", rev: "1.0.0" }).errors.map((e) => e.code);
     expect(codes(pack(v2(), { "files/aux.txt": enc("x") }))).toEqual(["unsafe_path"]);
