@@ -37,6 +37,8 @@ The sign job sets `issuedAt` itself, so a slow build or a wait for the signing d
 payload only with the sha256 the job that made them gave as its output, and publish and mirror take the signed index the same way.
 
 A new release whose download differs from what was reviewed, whose files are not the ones listed for review, or whose checks now fail, is left out (a warning), not signed.
+A release with more than 100 files is listed by its code files and one hash over the whole list (`allFiles`): every launcher
+downloads the index, and entries never leave it. Launchers older than that field refuse such a release instead of installing it.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 
 ## Key custody

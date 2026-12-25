@@ -6,7 +6,7 @@
 // between the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
 import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
-import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, MassChangeError, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, iso, liftable } from "./build.js";
+import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, MassChangeError, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, iso, liftable, listed } from "./build.js";
 import { REV_RE, archiveOf, payloadProblem, revocationOf, sameFiles } from "./shape.js";
 
 const SKEW_MS = 10 * 60_000;
@@ -14,6 +14,7 @@ const SKEW_MS = 10 * 60_000;
 const fixed = (r: Release) => canonicalJson({ ...r, revoked: null, withdrawn: null });
 // What the gateway approved. Not checkRun: a check run again between the two jobs would change it, and nobody acts on that link.
 const approved = (r: Release | StateRelease) => canonicalJson({ channel: r.channel, builds: r.builds, archive: archiveOf(r.archive), by: r.review?.approvedBy ?? null, at: r.review?.approvedAt ?? null });
+const sameList = (a: Pick<Release, "files" | "allFiles">, b: typeof a) => canonicalJson([a.files, a.allFiles]) === canonicalJson([b.files, b.allFiles]);
 /** By name. Refuses a name listed twice: launchers read the first one, a Map keeps the last. */
 function byName<T>(list: T[], name: (x: T) => string, prefix = ""): Map<string, T> {
   const map = new Map<string, T>();
@@ -116,8 +117,10 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
       } else {
         if (r.revoked) throw new GuardError(`${k}: a new entry cannot arrive revoked`);
         if (!now?.review || approved(now) !== approved(r)) throw new GuardError(`${k}: not what the gateway approved`);
-        if (!sameFiles(r.files, now.files)) throw new GuardError(`${k}: its files are not the ones the gateway reports`);
-        if (!hashedAlike(o.hashes, k, r.archive.sha256, r.files)) throw new GuardError(`${k}: its file hashes are not the ones the hash job got`);
+        // A release with many files names only its code: the whole list is the hash job's then, and the short one must come from it.
+        const all = r.allFiles && Object.hasOwn(o.hashes, k) ? o.hashes[k]!.files : r.files;
+        if (!sameFiles(all, now.files)) throw new GuardError(`${k}: its files are not the ones the gateway reports`);
+        if (!hashedAlike(o.hashes, k, r.archive.sha256, all) || !sameList(r, listed(all))) throw new GuardError(`${k}: its file hashes are not the ones the hash job got`);
         added.push(k);
       }
       count(k, revocation(k, was?.revoked ?? null, r.revoked, now));

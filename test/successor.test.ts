@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
-import { type Hashes, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
+import { type Hashes, MANY_FILES, type State, type StateRelease, buildIndex, listed } from "../scripts/lib/build.js";
 import { checkNotRolledBack, checkSuccessor as realCheck, issuedNow, withCurrentMarks } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
@@ -60,6 +60,25 @@ describe("the sign job's own check against the previous index", () => {
     expect(next.mods[1]).toEqual({ ident: "oo/bb", revoked: null, releases: [rel("1.0.0", { withdrawn: true })] });
     expect(next.mods[0]).toEqual(built.mods[0]);
     expect(() => checkSuccessor(before, next, { now, run: "7", state })).not.toThrow();
+  });
+
+  it("signs a release listed by one hash only when that hash and its code are what the hash job and the gateway have", () => {
+    const all = Array.from({ length: MANY_FILES + 1 }, (_, i) => ({ path: i ? `t/${String(i).padStart(4, "0")}.dds` : "native/x.so", sha256: "b".repeat(64), size: i }));
+    const run = (over: Partial<Release>, reported = all, hashed = all) => () => {
+      const next = index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", { ...listed(all), ...over })] }]);
+      const state = stateOf(next.mods);
+      state.mods[0]!.releases[1]!.files = reported;
+      checkSuccessor(prev, next, { now, run: "7", state, hashes: { "oo/aa@1.1.0": { archive: "a".repeat(64), files: hashed } } });
+    };
+    expect(run({})).not.toThrow();
+    const { allFiles } = listed(all);
+    const swapped = all.map((f, i) => (i === 5 ? { ...f, sha256: "c".repeat(64) } : f));
+    // the code left out, another hash, and a full list in place of the short one
+    for (const over of [{ files: [] }, { allFiles: { ...allFiles!, sha256: "c".repeat(64) } }, { allFiles: { ...allFiles!, count: 102 } }, { files: all, allFiles: undefined }]) expect(run(over)).toThrow(/file hashes are not the ones the hash job got/);
+    expect(run({}, all, swapped)).toThrow(/file hashes are not the ones the hash job got/);
+    expect(run({}, all.slice(1))).toThrow(/files are not the ones the gateway reports/);
+    for (const bad of [{ count: 0, sha256: "b".repeat(64) }, { count: 101, sha256: "B".repeat(64) }, { ...allFiles!, note: "x" }]) expect(run({ allFiles: bad })).toThrow(/an invalid hash over its files/);
+    expect(run({ files: [], allFiles: undefined })).toThrow(/no list of files/);
   });
 
   it("starts afresh after the published number, which launchers have already seen", () => {
@@ -205,7 +224,7 @@ describe("the sign job's own check against the previous index", () => {
     const bad: [string, object][] = [
       ["hash that is none", { files: [f("pack.json", "zz")] }], ["upper case hash", { files: [f("pack.json", "B".repeat(64))] }], ["size that is none", { files: [f("pack.json", undefined, -1)] }],
       ["order", { files: [f("b"), f("a")] }], ["repeated file", { files: [f("a"), f("a")] }], ["emoji order", { files: [f("\u{1F600}"), f("\uFF01")] }],
-      ["no files", { files: [] }], ["allFiles", { allFiles: { count: 1, sha256: "a".repeat(64) } }], ["authorSig", { authorSig: "x" }], ["createdAt", { createdAt: "x" }],
+      ["no files", { files: [] }], ["allFiles", { allFiles: { count: 0, sha256: "a".repeat(64) } }], ["authorSig", { authorSig: "x" }], ["createdAt", { createdAt: "x" }],
       ["checkRun", { review: { ...rel("1").review, checkRun: "javascript:alert(1)" } }], ["checkRun type", { review: { ...rel("1").review, checkRun: 5 } }], ["builds", { builds: [1] }], ["withdrawn", { withdrawn: 1 }],
     ];
     for (const [what, over] of bad) {

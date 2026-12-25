@@ -1,7 +1,9 @@
 // Builds the next index payload from the gateway's state and the previous signed index, with the guards from
 // index-signing §4. Pure: downloads are passed in as a function, so the guards are tested without a network.
-import { type FileHash, type IndexMod, type IndexPayload, type Release, type Revoked, canonicalJson } from "./canon.js";
-import { REV_RE, archiveOf, isRunUrl, releaseProblem, revocationOf, sameFiles } from "./shape.js";
+import { createHash } from "node:crypto";
+import { type FileHash, type FileList, type IndexMod, type IndexPayload, type Release, type Revoked, canonicalJson } from "./canon.js";
+import { CODE_EXT } from "./checks.js";
+import { REV_RE, archiveOf, byPath, isRunUrl, releaseProblem, revocationOf, sameFiles } from "./shape.js";
 
 /** A revocation the gateway lifted: one admin asked, a second admin approved. */
 export type Overturned = { at: string; askedBy: string; approvedBy: string } | null;
@@ -14,6 +16,9 @@ export type Fetched = { archive: { sha256: string; size: number }; files: FileHa
 export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted: number; maxMarkChanges: number; allowMassChange: boolean };
 export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: false };
 export const LIFETIME_DAYS = 14;
+
+/** Releases with more files than this are listed by one hash: every launcher downloads the whole index, and entries never leave it. */
+export const MANY_FILES = 100;
 
 export class GuardError extends Error {}
 /** Guard 3: too much changed in one run. Nothing is wrong with the data as such: a maintainer looks at the list and may let it through. */
@@ -62,6 +67,19 @@ export type Hashes = Record<string, { archive: string; files: FileHash[] }>;
 /** Whether the hash job read the same archive and got these files. */
 export const hashedAlike = (h: Hashes, k: string, archive: string, files: FileHash[]) =>
   Object.hasOwn(h, k) && h[k]!.archive === archive && canonicalJson(h[k]!.files) === canonicalJson(files);
+
+export function listSha256(files: FileHash[]): string {
+  const sorted = files.map(({ path, sha256, size }) => ({ path, sha256, size })).sort(byPath);
+  return createHash("sha256").update(canonicalJson(sorted)).digest("hex");
+}
+
+/**
+ * How a new release lists its files: each one, or with many its code and one hash over all of them. The launcher finds in the
+ * names whether an update brings code for the first time, and then asks the player (held_update in its core/updates.rs).
+ */
+export function listed(files: FileHash[]): { files: FileHash[]; allFiles?: FileList } {
+  return files.length <= MANY_FILES ? { files } : { files: files.filter((f) => CODE_EXT.test(f.path)), allFiles: { count: files.length, sha256: listSha256(files) } };
+}
 
 /** The approved releases that no signed index holds yet. */
 export function newReleases(previous: IndexPayload | null, state: State): { key: string; release: StateRelease }[] {
@@ -116,7 +134,7 @@ export async function buildIndex(opts: {
       // A pack can declare a size its file does not have.
       if (!sameFiles(got.files, s.files)) { refused.push(`${shown(k)}: its files are not the ones the gateway listed for review`); continue; }
       const release: Release = {
-        rev: s.rev, channel: s.channel, builds: s.builds, archive: archiveOf(s.archive), files: got.files,
+        rev: s.rev, channel: s.channel, builds: s.builds, archive: archiveOf(s.archive), ...listed(got.files),
         review: { approvedBy: s.review.approvedBy, approvedAt: s.review.approvedAt, checkRun: isRunUrl(s.review.checkRun) ? s.review.checkRun : null }, revoked: null, authorSig: null, withdrawn: !!s.withdrawn,
       };
       const problem = releaseProblem(release);

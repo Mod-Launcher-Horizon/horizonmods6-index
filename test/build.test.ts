@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload } from "../scripts/lib/canon.js";
-import { type Fetched, GuardError, MassChangeError, type State, type StateRelease, buildIndex, guardReport, newReleases, signReport } from "../scripts/lib/build.js";
+import { type Fetched, GuardError, MANY_FILES, MassChangeError, type State, type StateRelease, buildIndex, guardReport, listSha256, newReleases, signReport } from "../scripts/lib/build.js";
 
 const h = (c: string) => c.repeat(64);
 const review = { approvedBy: "moda", approvedAt: "2026-12-17T09:00:00Z", checkRun: "https://github.com/o/i/actions/runs/1" };
@@ -19,6 +19,31 @@ describe("buildIndex", () => {
     expect(added).toEqual(["a/b@1.0.0"]);
     expect(payload).toMatchObject({ kind: "horizon.index", schema: 1, seq: 1, issuedAt: "2026-12-17T10:00:00Z", expiresAt: "2026-12-31T10:00:00Z" });
     expect(payload.mods[0]!.releases[0]!.files).toEqual([{ path: "pack.json", sha256: h("f"), size: 2 }]);
+  });
+
+  it("lists a release with many files by its code and one hash, so the index stays small for everyone", async () => {
+    const code = ["native/Dusk.DLL", "native/libx.so", "native/libx.so.1", "native/run.sh"]; // what an update must ask the player about, on Linux too
+    const files = Array.from({ length: MANY_FILES + 1 }, (_, i) => ({ path: code[i] ?? `t/${String(i).padStart(4, "0")}.dds`, sha256: h("b"), size: i }));
+    const state: State = { mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("a"), { files })] }] };
+    const of = async (n: number) => (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("a"), { files: files.slice(0, n) })] }] }, null, async (r) => ({ ...(await fetchOk(r)), files: files.slice(0, n) }))).payload;
+    const big = (await of(MANY_FILES + 1)).mods[0]!.releases[0]!;
+    expect(big.files).toEqual(files.slice(0, 4));
+    expect(big.allFiles).toEqual({ count: MANY_FILES + 1, sha256: listSha256(files) });
+    const small = (await of(MANY_FILES)).mods[0]!.releases[0]!;
+    expect(small.files).toHaveLength(MANY_FILES);
+    expect("allFiles" in small).toBe(false);
+    // an entry signed with its full list stays as it was signed
+    const again = await build(state, { ...(await of(1)), mods: [{ ident: "a/b", revoked: null, releases: [{ ...big, files, allFiles: undefined }] }] });
+    expect(again.payload.mods[0]!.releases[0]!.files).toHaveLength(MANY_FILES + 1);
+  });
+
+  it("hashes a file list the way the launcher does (the same list and value are in its hz-index tests)", () => {
+    const list = [
+      { path: "pack.json", sha256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", size: 2 },
+      { path: "a/é.dds", sha256: "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b", size: 1 },
+      { path: "a/b.dds", sha256: "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35", size: 1 },
+    ];
+    expect(listSha256(list)).toBe("a2f1ae780ecfe35885c48c446d8b494545e03723fe2a77e2c6f4c74692734c7f");
   });
 
   it("copies existing entries from the previous signed index and only increments seq when nothing changed", async () => {
