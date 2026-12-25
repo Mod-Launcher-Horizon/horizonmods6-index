@@ -70,7 +70,7 @@ export function newReleases(previous: IndexPayload | null, state: State): { key:
 }
 
 export async function buildIndex(opts: {
-  previous: IndexPayload | null; state: State; now: Date; run: string; repo: string;
+  previous: IndexPayload | null; startAfter?: number; state: State; now: Date; run: string; repo: string;
   fetch: (r: StateRelease, ident: string) => Promise<Fetched>; limits?: Limits; hashes?: Hashes;
 }): Promise<{ payload: IndexPayload; added: string[]; revoked: string[]; lifted: string[]; refused: string[] }> {
   const limits = opts.limits ?? DEFAULT_LIMITS;
@@ -144,7 +144,7 @@ export async function buildIndex(opts: {
   mods.sort((a, b) => (a.ident < b.ident ? -1 : 1));
   const issued = opts.now;
   const payload: IndexPayload = {
-    kind: "horizon.index", schema: 1, seq: (opts.previous?.seq ?? 0) + 1,
+    kind: "horizon.index", schema: 1, seq: (opts.previous?.seq ?? opts.startAfter ?? 0) + 1,
     // The time of the build: the sign job replaces both with the time of signing (issuedNow).
     issuedAt: iso(issued), expiresAt: iso(new Date(issued.getTime() + LIFETIME_DAYS * 86_400_000)),
     source: { repo: opts.repo, run: opts.run }, mods,

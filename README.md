@@ -9,7 +9,7 @@ The gateway decides *which* versions are approved or revoked; the workflows here
 | Workflow | Started by | Does |
 |---|---|---|
 | `check-release.yml` | the gateway, when a version is published | downloads the pack at its pinned commit, hashes it, runs the checks (`checkPack` v2, unlisted code, build output hashes, GitHub attestations, ClamAV), reports to `POST /internal/checks/:id` |
-| `sign-index.yml` | the gateway after an approval or revocation, and daily | **state**: the approved releases (`GET /internal/index-state`) and the previous index, both from the gateway; **hash**: hashes the files of new releases; **build**: downloads and checks the new releases again, applies the guards; **sign** (environment `index-signing`): reads the state itself, checks the result and signs it without a key; **publish**: `POST /internal/index`; **mirror**: a copy on the `published` branch |
+| `sign-index.yml` | the gateway after an approval or revocation, and daily | **state**: the approved releases (`GET /internal/index-state`) and the previous index, both from the gateway, the index never older than the one on the `published` branch; **hash**: hashes the files of new releases; **build**: downloads and checks the new releases again, applies the guards; **sign** (environment `index-signing`): reads the state itself, checks the result and signs it without a key; **publish**: `POST /internal/index`; **mirror**: a copy on the `published` branch |
 | `ci.yml` | pull requests | tests and typecheck |
 
 Every call to the gateway carries a GitHub Actions OIDC token: the gateway accepts only this repository, its `main`
@@ -18,14 +18,15 @@ branch, and the one workflow allowed for each route. There is no shared secret.
 ## Guards (`scripts/lib/build.ts`)
 Any of these fails the run, and the previous index stays live:
 1. A signed archive never changes (hashes and locations come from the previous signed index, never from the gateway).
-2. Signed entries never disappear; a revocation, once signed, stays.
+2. Signed entries never disappear; a revocation, once signed, stays until two admins overturn it.
 3. No mass change: more than 5 new revocations, 5 lifted ones, 5 changed 18+ marks or 20 new releases in one run needs a manual run with
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
    Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
    what is waiting and what to do; until then nothing reaches players, not even other revocations.
 The sign job does not take the build job's word (`scripts/lib/successor.ts`). It reads the gateway's state itself and refuses a
-payload whose names, revocations, 18+ marks, withdrawals or files are not what the gateway reports, whether made up or left out; a signed
-revocation still stays until two admins overturned it. A decision made between the two jobs therefore stops that run. The gateway
+payload whose names, revocations or files are not what the gateway reports, whether made up or left out; a signed
+revocation still stays until two admins overturned it. Withdrawals and 18+ marks are signed as they are at that moment, so a creator
+who hides a mod during a run holds up nobody. A revocation decided between the two jobs stops that run. The gateway
 starts a run for every decision, so the next one carries it; if none follows, start `sign-index` by hand.
 
 It also refuses fields it does not know and anything a launcher could not read (`scripts/lib/shape.ts`), because launchers refuse the

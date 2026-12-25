@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
 import { type Hashes, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
-import { checkSuccessor as realCheck, issuedNow } from "../scripts/lib/successor.js";
+import { checkNotRolledBack, checkSuccessor as realCheck, issuedNow, withCurrentMarks } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
 const rel = (rev: string, over: Partial<Release> = {}): Release => ({
@@ -26,8 +26,53 @@ const ok = (next: IndexPayload, o = {}) => checkSuccessor(prev, next, { now, run
 
 describe("the sign job's own check against the previous index", () => {
   it("passes a next index that only adds, revokes or withdraws", () => {
-    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { withdrawn: true }), rel("1.1.0")] }]))).not.toThrow();
-    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { revoked: { at: "2026-12-22T11:00:00Z", reason: "malware" } })] }]))).not.toThrow();
+    for (const releases of [[rel("1.0.0", { withdrawn: true }), rel("1.1.0")], [rel("1.0.0", { revoked: { at: "2026-12-22T11:00:00Z", reason: "malware" } })]]) {
+      const next = index(5, [{ ident: "oo/aa", revoked: null, releases }]);
+      expect(() => ok(next, { state: { mods: next.mods } })).not.toThrow();
+    }
+  });
+
+  it("takes revocations and withdrawals only as the gateway reports them, and leaves none out", () => {
+    const why = { at: "2026-12-22T11:00:00Z", reason: "malware" };
+    const list = (mod: typeof why | null, release: typeof why | null, withdrawn = false) => [{ ident: "oo/aa", revoked: mod, releases: [rel("1.0.0", { revoked: release, withdrawn })] }];
+    const run = (next: IndexPayload["mods"], reported: IndexPayload["mods"]) => () => checkSuccessor(prev, index(5, next), { now, run: "7", state: { mods: reported } as State });
+    for (const same of [list(null, null), list(why, null), list(null, why), list(null, null, true)]) expect(run(same, same)).not.toThrow();
+    for (const [next, reported] of [[list(why, null), list(null, null)], [list(null, null), list(why, null)], [list({ ...why, reason: "x" }, null), list(why, null)]] as const) expect(run(next, reported)).toThrow(/oo\/aa: the revocation is not what the gateway reports/);
+    for (const [next, reported] of [[list(null, why), list(null, null)], [list(null, null), list(null, why)]] as const) expect(run(next, reported)).toThrow(/oo\/aa@1.0.0: the revocation is not what the gateway reports/);
+    for (const on of [true, false]) expect(run(list(null, null, on), list(null, null, !on))).toThrow(/oo\/aa@1.0.0: withdrawn is not what the gateway reports/);
+    // a mod never signed before: revoked by the gateway but left out, or listed though the gateway does not know it
+    const other = { ident: "oo/bb", revoked: why, releases: [] };
+    expect(run([...list(null, null), other], [...list(null, null), other])).not.toThrow();
+    expect(run(list(null, null), [...list(null, null), other])).toThrow(/oo\/bb: a revocation the gateway reports is left out/);
+    expect(run([...list(null, null), other], list(null, null))).toThrow(/oo\/bb: the gateway does not report this mod/);
+    // a new release that is revoked by the time it would be signed
+    const fresh = [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), rel("1.1.0")] }], late = structuredClone(fresh);
+    late[0]!.releases[1]!.revoked = why;
+    expect(run(fresh, late)).toThrow(/oo\/aa@1.1.0: the revocation is not what the gateway reports/);
+  });
+
+  it("signs the withdrawals and 18+ marks of the moment, so a creator who hides a mod during a run cannot hold up a revocation", () => {
+    const why = { at: "2026-12-22T11:00:00Z", reason: "malware" };
+    const before = index(4, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0")] }, { ident: "oo/bb", revoked: null, adult: true, releases: [rel("1.0.0")] }]);
+    const built = index(5, [{ ident: "oo/aa", revoked: why, releases: [rel("1.0.0")] }, { ident: "oo/bb", revoked: null, adult: true, releases: [rel("1.0.0")] }]);
+    const state: State = { mods: [{ ident: "oo/aa", revoked: why, releases: [rel("1.0.0")] }, { ident: "oo/bb", revoked: null, adult: false, releases: [rel("1.0.0", { withdrawn: true })] }] };
+    const next = withCurrentMarks(built, state);
+    expect(next.mods[1]).toEqual({ ident: "oo/bb", revoked: null, releases: [rel("1.0.0", { withdrawn: true })] });
+    expect(next.mods[0]).toEqual(built.mods[0]);
+    expect(() => checkSuccessor(before, next, { now, run: "7", state })).not.toThrow();
+  });
+
+  it("starts afresh after the published number, which launchers have already seen", () => {
+    const run = (seq: number) => () => checkSuccessor(null, index(seq, []), { now, state: { mods: [] }, freshStart: true, startAfter: 9 });
+    expect(run(10)).not.toThrow();
+    expect(run(1)).toThrow(/does not follow/);
+  });
+
+  it("refuses to build on an older index than the published one, or on another one of the same number", () => {
+    expect(() => checkNotRolledBack(prev, index(3, []))).not.toThrow();
+    expect(() => checkNotRolledBack(prev, structuredClone(prev))).not.toThrow();
+    expect(() => checkNotRolledBack(prev, index(5, []))).toThrow(/older index \(seq 4\) than the published one \(seq 5\)/);
+    expect(() => checkNotRolledBack(prev, index(4, []))).toThrow(/two different indexes with seq 4/);
   });
 
   it("refuses a seq that does not follow by one, and no previous index without a fresh start", () => {

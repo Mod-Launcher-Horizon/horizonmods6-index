@@ -13,14 +13,15 @@ const [, , prevPath = "previous.json", outPath = "payload.json"] = process.argv;
 // Production lists are keyless; the key table only matters for development lists.
 const keys = JSON.parse(readFileSync("keys/index-public.json", "utf8")) as Record<string, string>;
 const prevRaw = readFileSync(prevPath, "utf8").trim();
-const previous = prevRaw && prevRaw !== "{}" ? (JSON.parse(prevRaw) as Envelope) : null;
+const prev = JSON.parse(prevRaw || "{}") as Envelope | { index?: undefined; startAfter?: number };
+const previous = prev.index ? (prev as Envelope) : null;
 if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the previous published index does not verify: stop and investigate");
 
 // In the workflow the state job fetched it (that job can reach the gateway; this one handles untrusted packs and cannot).
 const state = (process.env.STATE_FILE ? JSON.parse(readFileSync(process.env.STATE_FILE, "utf8")) : await (await gateway("/index-state")).json()) as State;
 const until = AbortSignal.timeout(DOWNLOADS_MS);
 const { payload, added, revoked, lifted, refused } = await buildIndex({
-  previous: previous?.index ?? null, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
+  previous: previous?.index ?? null, startAfter: "startAfter" in prev ? prev.startAfter : undefined, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
   limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
   hashes: process.env.HASHES_FILE ? (JSON.parse(readFileSync(process.env.HASHES_FILE, "utf8")) as Hashes) : undefined,
   fetch: async (r, ident) => {

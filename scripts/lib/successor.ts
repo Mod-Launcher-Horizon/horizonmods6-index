@@ -2,8 +2,8 @@
 // its word: against the previous signed index it checks the rules that keep launchers safe (seq goes up by one, signed
 // entries never change, repeat or disappear, a sane validity window, no mass change), and against the gateway's state, which the
 // sign job reads itself, that a new release is what was approved (its files too, whose hashes come from the hash job), that two admins agreed to every revocation it lifts, and that
-// every revocation, 18+ mark and withdrawal is what the gateway reports: none made up and none left out. A decision made between
-// the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
+// every revocation, 18+ mark and withdrawal is what the gateway reports: none made up and none left out. A revocation decided
+// between the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
 import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
 import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, MassChangeError, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, iso, liftable } from "./build.js";
@@ -43,20 +43,41 @@ function revocation(k: string, signed: Revoked, next: Revoked, state: { revoked:
   return "lifted";
 }
 
+/** The gateway hands out the index the next one builds on. The published copy shows when it hands out an old one, which would drop what was revoked since. */
+export function checkNotRolledBack(held: IndexPayload, published: IndexPayload): void {
+  if (held.seq < published.seq) throw new GuardError(`the gateway holds an older index (seq ${held.seq}) than the published one (seq ${published.seq})`);
+  if (held.seq === published.seq && canonicalJson(held) !== canonicalJson(published)) throw new GuardError(`there are two different indexes with seq ${held.seq}`);
+}
+/**
+ * Withdrawals and 18+ marks as they are now, not as the build job saw them. A creator can change them at any moment, and a run
+ * refused for that would hold up everybody's revocations.
+ */
+export function withCurrentMarks(next: IndexPayload, state: State): IndexPayload {
+  // The payload is not checked yet at this point.
+  const problem = payloadProblem(next);
+  if (problem) throw new GuardError(problem);
+  return { ...next, mods: next.mods.map((m) => {
+    const s = state.mods.find((x) => x.ident === m.ident);
+    if (!s) return m;
+    const { adult: _, ...rest } = m;
+    return { ...rest, ...(s.adult === true ? { adult: true as const } : {}), releases: m.releases.map((r) => ({ ...r, withdrawn: !!s.releases.find((x) => x.rev === r.rev)?.withdrawn })) };
+  }) };
+}
+
 /**
  * The payload with the moment of signing. The build job sets the time when it starts, and its downloads, a busy runner or a
  * person's approval of the signing can take longer than checkSuccessor allows: every revocation would wait for that.
  */
 export const issuedNow = (next: IndexPayload, now = new Date()): IndexPayload => ({ ...next, issuedAt: iso(now), expiresAt: iso(new Date(now.getTime() + LIFETIME_DAYS * 86_400_000)) });
 
-export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; hashes: Hashes; repo?: string; limits?: Limits; freshStart?: boolean; now?: Date; run?: string }): void {
+export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; hashes: Hashes; repo?: string; limits?: Limits; freshStart?: boolean; startAfter?: number; now?: Date; run?: string }): void {
   const limits = o.limits ?? DEFAULT_LIMITS, now = (o.now ?? new Date()).getTime();
   if (next.kind !== "horizon.index" || next.schema !== 1) throw new GuardError("not an index payload");
   if (!prev && !o.freshStart) throw new GuardError("no previous signed index: a fresh start needs a maintainer's manual run");
   // Before anything else: from here on every name and value is what it looks like, also in an error.
   const problem = payloadProblem(next);
   if (problem) throw new GuardError(problem);
-  const want = (prev?.seq ?? 0) + 1;
+  const want = (prev?.seq ?? o.startAfter ?? 0) + 1;
   if (next.seq !== want) throw new GuardError(`seq ${Number(next.seq)} does not follow the previous index (${want - 1})`);
   const issued = Date.parse(next.issuedAt), expires = Date.parse(next.expiresAt);
   // The sign job has just set both times (issuedNow), so there these two hold; they are for a caller that did not.
