@@ -124,6 +124,13 @@ describe("names the launcher would not install, or another program reads differe
     const b = zipSync({ "a.txt": enc("x") }); b.set(enc("b"), 30);
     expect(hashPack(b).nameProblem?.code).toBe("hidden_name");
   });
+  it("are refused with a password on a file, which the hash job could not open", () => {
+    for (const sig of [0x04034b50, 0x02014b50]) {
+      const b = zipSync({ "a.txt": enc("x") }), v = new DataView(b.buffer, b.byteOffset, b.length);
+      for (let i = 0; i + 4 <= b.length; i++) if (v.getUint32(i, true) === sig) b[i + (sig === 0x04034b50 ? 6 : 8)]! |= 1;
+      expect(nameProblem(b)?.code).toBe("encrypted");
+    }
+  });
   it("are refused when the zip has something before it or in between", () => {
     const zip = zipSync({ "a.txt": enc("x") });
     expect(nameProblem(new Uint8Array([...enc("junk"), ...zip]))?.code).toBe("zip_layout");

@@ -46,9 +46,10 @@ export function nameProblem(b: Uint8Array): NameProblem | null {
     if (!(v.getUint16(at + 8, true) & UTF8) && raw.some((c) => c > 0x7f)) {
       return { code: "names_not_utf8", message: "the zip has file names with accents or other special letters that are not marked as UTF-8, and programs read those differently: pack it again with another zip program, or use plain names" };
     }
+    if (local + 30 > start || v.getUint32(local, true) !== LOCAL) return layout;
+    if ((v.getUint16(at + 8, true) | v.getUint16(local + 6, true)) & 1) return { code: "encrypted", message: "a file in the zip is locked with a password, so nobody can check it: pack it again without one" };
     let name: string;
     try { name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); } catch { return layout; }
-    if (local + 30 > start || v.getUint32(local, true) !== LOCAL) return layout;
     const localEnd = local + 30 + v.getUint16(local + 26, true), localExtraEnd = localEnd + v.getUint16(local + 28, true);
     if (localExtraEnd > start) return layout;
     if (!same(b.subarray(local + 30, localEnd), raw) || otherName(nameEnd, extraEnd, raw) || otherName(localEnd, localExtraEnd, raw)) return hidden(name);

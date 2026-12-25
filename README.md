@@ -32,6 +32,8 @@ It also refuses fields it does not know and anything a launcher could not read (
 whole index over one malformed release. The hashes of a new release's files must be the ones a separate **hash** job got, which
 does nothing with the packs but hash them, with another zip reader (`scripts/hash-releases.ts`, `scripts/hash-zip.py`). Each of the
 two jobs downloads for at most 5 minutes in all; a release that does not fit waits for the next run, so revocations do not.
+The sign job sets `issuedAt` itself, so a slow build or a wait for the signing does not stop a run. It takes the hashes and the
+payload only with the sha256 the job that made them gave as its output, and publish and mirror take the signed index the same way.
 
 A new release whose download differs from what was reviewed, whose files are not the ones listed for review, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.

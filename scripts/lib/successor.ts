@@ -6,7 +6,7 @@
 // between the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
 import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
-import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, liftable } from "./build.js";
+import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, iso, liftable } from "./build.js";
 import { REV_RE, archiveOf, payloadProblem, revocationOf, sameFiles } from "./shape.js";
 
 const SKEW_MS = 10 * 60_000;
@@ -63,6 +63,12 @@ export function withCurrentMarks(next: IndexPayload, state: State): IndexPayload
     return { ...rest, ...(s.adult === true ? { adult: true as const } : {}), releases: m.releases.map((r) => ({ ...r, withdrawn: !!s.releases.find((x) => x.rev === r.rev)?.withdrawn })) };
   }) };
 }
+
+/**
+ * The payload with the moment of signing. The build job sets the time when it starts, and its downloads, a busy runner or a
+ * person's approval of the signing can take longer than checkSuccessor allows: every revocation would wait for that.
+ */
+export const issuedNow = (next: IndexPayload, now = new Date()): IndexPayload => ({ ...next, issuedAt: iso(now), expiresAt: iso(new Date(now.getTime() + LIFETIME_DAYS * 86_400_000)) });
 
 export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o: { state: State; hashes: Hashes; repo?: string; limits?: Limits; freshStart?: boolean; startAfter?: number; now?: Date; run?: string }): void {
   const limits = o.limits ?? DEFAULT_LIMITS, now = (o.now ?? new Date()).getTime();
