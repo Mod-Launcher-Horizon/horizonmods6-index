@@ -6,7 +6,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { type Envelope, type IndexPayload, verifyEnvelope } from "./lib/canon.js";
+import { signReport } from "./lib/build.js";
 import { gateway } from "./lib/gateway.js";
+import { stop } from "./lib/stop.js";
 import { checkNotRolledBack } from "./lib/successor.js";
 
 const [, , prevPath = "previous.json", statePath = "state.json"] = process.argv;
@@ -28,7 +30,7 @@ if (res.ok) {
   const held = JSON.parse(text) as Envelope;
   if (!(await verifyEnvelope(held, keys))) throw new Error("the gateway's signed index does not verify: stop and investigate");
   const published = await publishedIndex();
-  if (published) checkNotRolledBack(held.index, published);
+  try { if (published) checkNotRolledBack(held.index, published); } catch (e) { stop(e, signReport); }
   writeFileSync(prevPath, text);
 } else if (res.status === 503 && process.env.FRESH_START === "true") {
   // Launchers refuse a number lower than one they have seen, so a fresh start goes on from the published one.

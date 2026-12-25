@@ -3,6 +3,11 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DOWNLOADS_MS } from "../scripts/lib/archive.js";
+
+const signIndex = readFileSync(".github/workflows/sign-index.yml", "utf8");
+/** The text of one job of sign-index.yml. */
+const job = (name: string) => signIndex.split(/\n  (?=[a-z]+:\n)/).find((j) => j.startsWith(`${name}:\n`))!;
 
 describe("the workflows", () => {
   it("call a pack clean only when ClamAV read all of it", () => {
@@ -31,8 +36,6 @@ describe("the workflows", () => {
   });
 
   it("handle packs only in jobs without a token, and take the hash list's digest from a job output", () => {
-    const text = readFileSync(".github/workflows/sign-index.yml", "utf8");
-    const job = (name: string) => new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z]+:\\n|$(?![\\s\\S]))`, "m").exec(text)![1]!;
     for (const [name, script] of [["hash", "hash-releases.ts"], ["build", "build-index.ts"]] as const) {
       expect(job(name)).toContain(script);
       expect(job(name)).toContain("permissions: { contents: read }");
@@ -43,10 +46,20 @@ describe("the workflows", () => {
   });
 
   it("pass on only files the job that made them vouches for", () => {
-    const y = readFileSync(".github/workflows/sign-index.yml", "utf8");
-    const job = (name: string) => y.split(/\n  (?=[a-z]+:\n)/).find((j) => j.startsWith(`${name}:\n`))!;
     for (const name of ["hash", "build", "sign"]) expect(job(name), name).toMatch(/outputs: \{ sha256: "\$\{\{ steps\.sum\.outputs\.sha256 }}" }[\s\S]*id: sum\n\s+run: echo "sha256=/);
     expect(job("sign")).toContain("PAYLOAD_SHA256: ${{ needs.build.outputs.sha256 }}");
     for (const name of ["publish", "mirror"]) expect(job(name), name).toMatch(/needs: [^\n]*sign[\s\S]*needs\.sign\.outputs\.sha256[\s\S]*sha256sum --check --strict/);
+  });
+
+  it("give every job a time limit: runs go one at a time, so a job that hangs would hold up every revocation", () => {
+    for (const f of ["sign-index.yml", "check-release.yml", "ci.yml"]) {
+      const text = readFileSync(`.github/workflows/${f}`, "utf8");
+      expect(text.match(/^    timeout-minutes: \d+$/gm)?.length, f).toBe(text.match(/^    runs-on: /gm)!.length);
+    }
+  });
+
+  it("limit all downloads of a job together", () => {
+    for (const f of ["hash-releases.ts", "build-index.ts"]) expect(readFileSync(`scripts/${f}`, "utf8"), f).toContain("AbortSignal.timeout(DOWNLOADS_MS)");
+    expect(DOWNLOADS_MS).toBe(5 * 60_000);
   });
 });

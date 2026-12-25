@@ -142,7 +142,7 @@ describe("the sign job's own check against the previous index", () => {
   it("keeps the mass-change limits unless a maintainer lifted them", () => {
     const many = index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), ...Array.from({ length: 21 }, (_, i) => rel(`2.0.${i}`))] }]);
     expect(() => ok(many)).toThrow(/21 new releases/);
-    expect(() => ok(many, { limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, allowMassChange: true } })).not.toThrow();
+    expect(() => ok(many, { limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: true } })).not.toThrow();
   });
 
   it("signs no revocation the gateway does not report, and leaves none out", () => {
@@ -156,7 +156,7 @@ describe("the sign job's own check against the previous index", () => {
     }
     expect(() => ok(index(5, badMod), { state: stateOf([{ ...plain[0]!, revoked: { ...revoked, reason: "other" } }]) })).toThrow(/not what the gateway reports/);
     // allow_mass_change lifts the limits, not this
-    expect(() => ok(index(5, badMod), { state: stateOf(plain), limits: { maxNewRevocations: 5, maxNewReleases: 20, allowMassChange: true } })).toThrow(/not what the gateway reports/);
+    expect(() => ok(index(5, badMod), { state: stateOf(plain), limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: true } })).toThrow(/not what the gateway reports/);
   });
 
   it("keeps a signed revocation the gateway forgot, and lifts one that two admins overturned", () => {
