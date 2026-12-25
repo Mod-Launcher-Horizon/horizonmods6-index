@@ -5,6 +5,8 @@ export type NameProblem = { code: string; message: string; path?: string };
 const END = 0x06054b50, ENTRY = 0x02014b50, LOCAL = 0x04034b50, UTF8 = 0x800;
 /** Info-ZIP's extra field with a second name, which unzip and the launcher's reader take instead of the first. */
 const UNICODE_PATH = 0x7075;
+/** Far beyond any real pack (Windows itself stops at 260 letters by default), and it keeps the work on the folders of a pack small. */
+const MAX_NAME = 1024, MAX_FOLDERS = 64;
 
 /** The launcher's rule for every part of a path (SafePath in hz-apply): no "." or "..", and a name Windows can store that is no device. */
 export function launcherTakes(path: string): boolean {
@@ -31,12 +33,15 @@ export function nameProblem(b: Uint8Array): NameProblem | null {
   const size = v.getUint32(end + 12, true), start = v.getUint32(end + 16, true);
   if (start + size !== end) return layout;
 
-  const files = new Set<string>(), all = new Set<string>(), folders = new Map<string, string>();
+  const files = new Set<string>(), all = new Set<string>();
   let at = start, count = 0;
   for (; at < end; count++) {
     if (at + 46 > end || v.getUint32(at, true) !== ENTRY) return layout;
     const nameEnd = at + 46 + v.getUint16(at + 28, true), extraEnd = nameEnd + v.getUint16(at + 30, true), next = extraEnd + v.getUint16(at + 32, true);
     if (next > end) return layout;
+    // Before anything reads the name: the folders of a few very deep paths are far more to go through than the zip itself.
+    const slashes = nameEnd - at - 46 > MAX_NAME ? Infinity : b.subarray(at + 46, nameEnd).reduce((n, c) => n + (c === 0x2f ? 1 : 0), 0);
+    if (slashes > MAX_FOLDERS) return { code: "long_name", message: `a file name in the zip is longer than ${MAX_NAME} bytes or more than ${MAX_FOLDERS} folders deep` };
     const raw = b.subarray(at + 46, nameEnd), local = v.getUint32(at + 42, true);
     if (!(v.getUint16(at + 8, true) & UTF8) && raw.some((c) => c > 0x7f)) {
       return { code: "names_not_utf8", message: "the zip has file names with accents or other special letters that are not marked as UTF-8, and programs read those differently: pack it again with another zip program, or use plain names" };
@@ -49,13 +54,15 @@ export function nameProblem(b: Uint8Array): NameProblem | null {
     if (!same(b.subarray(local + 30, localEnd), raw) || otherName(nameEnd, extraEnd, raw) || otherName(localEnd, localExtraEnd, raw)) return hidden(name);
     if (!launcherTakes(name)) return { code: "unsafe_path", message: "not a file name the launcher can install (Windows must be able to store it)", path: name };
     const twice = { code: "same_name", message: "Windows takes this for the same name as another one in the pack", path: name };
-    const path = name.replace(/\/$/, "").toLowerCase(), parts = path.split("/");
+    const path = name.replace(/\/$/, "").toLowerCase();
     if (all.size === all.add(path).size) return twice;
     if (!name.endsWith("/")) files.add(path);
-    for (let i = 1; i < parts.length; i++) folders.set(parts.slice(0, i).join("/"), name);
     at = next;
   }
   if (count !== v.getUint16(end + 10, true)) return layout;
-  for (const [folder, name] of folders) if (files.has(folder)) return { code: "same_name", message: "a folder of this file has the same name as another file in the pack", path: name };
+  // Looked up one by one, never kept: all folders of all files can be far larger than the zip.
+  for (const path of all) for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+    if (files.has(path.slice(0, i))) return { code: "same_name", message: "a folder of this file has the same name as another file in the pack", path };
+  }
   return null;
 }

@@ -100,6 +100,15 @@ describe("names the launcher would not install, or another program reads differe
     for (const n of ["./a.txt", "a/./b", "../a", "a//b", "/a", "a\\b", "COM².txt", "a/lpt0", "CONIN$", "conout$.log", "nul .txt", "x.bat.", "aux/", "a/b?", "a\u0001"]) expect(code([n]), n).toBe("unsafe_path");
     for (const n of ["a/com10", "console.txt", "nul_x", "a/com⁴", "x nul.txt", "art/", ".hidden", "żółw 🎮.txt"]) expect(code([n]), n).toBeNull();
   });
+  it("are refused when they are too long or too deep, before they take any memory", () => {
+    expect(code(["a/".repeat(64) + "f"])).toBeNull();
+    expect(code(["a/".repeat(65) + "f"])).toBe("long_name");
+    expect(code(["a".repeat(1024)])).toBeNull();
+    expect(code(["a".repeat(1025)])).toBe("long_name");
+    const deep = zipSync(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`${i}/${"a/".repeat(32_000)}f`, enc("x")]))), started = performance.now();
+    expect(nameProblem(deep)?.code).toBe("long_name");
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
   it("are refused when Windows takes two of them for one", () => {
     expect(code(["A.txt", "a.txt"])).toBe("same_name");
     expect(code(["Art/", "art/"])).toBe("same_name");
