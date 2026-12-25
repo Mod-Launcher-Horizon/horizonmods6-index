@@ -1,4 +1,5 @@
-// sign-index.yml, state job, and again in the sign job, which takes nothing from other jobs but the payload: reads what the next index is built from, and nothing untrusted. The previous index comes from the
+// sign-index.yml, state job, and again in the sign job, which takes only the payload and the file hashes from other jobs, each
+// checked against its job's digest: reads what the next index is built from, and nothing untrusted. The previous index comes from the
 // gateway, which keeps the newest one it accepted (and refuses any seq that does not go up), not from the published branch,
 // which any writer could change. No index at all is an error, unless a maintainer asked for a fresh start.
 // Usage: tsx scripts/fetch-state.ts previous.json state.json

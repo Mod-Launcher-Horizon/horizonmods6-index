@@ -134,6 +134,7 @@ export async function buildIndex(opts: {
   const issued = opts.now;
   const payload: IndexPayload = {
     kind: "horizon.index", schema: 1, seq: (opts.previous?.seq ?? 0) + 1,
+    // The time of the build: the sign job replaces both with the time of signing (issuedNow).
     issuedAt: iso(issued), expiresAt: iso(new Date(issued.getTime() + LIFETIME_DAYS * 86_400_000)),
     source: { repo: opts.repo, run: opts.run }, mods,
   };
