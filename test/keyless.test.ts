@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { verify } from "sigstore";
 import { describe, expect, it } from "vitest";
-import { type Envelope, canonicalJson, verifyEnvelope } from "../scripts/lib/canon.js";
+import { type Envelope, PRODUCTION_PINS, canonicalJson, verifyEnvelope } from "../scripts/lib/canon.js";
 
 const bundle = JSON.parse(readFileSync(new URL("./data/person.sigstore.json", import.meta.url), "utf8"));
 const file = readFileSync(new URL("./data/person.txt", import.meta.url));
@@ -22,4 +22,13 @@ describe("keyless signatures", () => {
     expect(canonicalJson(index)).not.toBe(file.toString());
     expect(await verifyEnvelope({ index, bundle })).toBe(false);
   }, 30000);
+
+  it("pin the production signer as the launcher does: owner and repository ids, a GitHub-hosted runner, a manual or scheduled run", async () => {
+    const published = JSON.parse(readFileSync(new URL("./data/published-index.json", import.meta.url), "utf8")) as Envelope;
+    expect(await verifyEnvelope(published)).toBe(true);
+    const prod = "https://github.com/Mod-Launcher-Horizon/horizonmods6-index/.github/workflows/sign-index.yml@refs/heads/main";
+    expect(await verifyEnvelope(published, {}, prod, { ...PRODUCTION_PINS, ownerId: "1" })).toBe(false);
+    expect(await verifyEnvelope(published, {}, prod, { ...PRODUCTION_PINS, repoId: "1" })).toBe(false);
+    expect(await verifyEnvelope(published, {}, prod, { ...PRODUCTION_PINS, triggers: ["push"] })).toBe(false);
+  }, 60_000);
 });

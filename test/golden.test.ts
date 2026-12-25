@@ -24,4 +24,10 @@ describe("golden vector", () => {
     expect(await verifyEnvelope(golden, {})).toBe(false);
     expect(() => canonicalJson({ a: 1.5 })).toThrow();
   });
+
+  it("refuses what the launcher would read differently: a lone surrogate, a field name that is not plain ASCII", () => {
+    expect(() => canonicalJson({ a: "x\ud800y" })).toThrow(/lone surrogate/);
+    expect(() => canonicalJson({ "é": 1 })).toThrow(/plain ASCII/);
+    expect(canonicalJson({ b: "😀 ok", a: [1] })).toBe('{"a":[1],"b":"😀 ok"}');
+  });
 });

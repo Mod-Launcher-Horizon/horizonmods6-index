@@ -1,17 +1,29 @@
 // The automatic release checks (pack-manifest-v2 §2.4 and §3), run on a downloaded, hashed pack. Errors fail the release;
 // flags go to the reviewer's checklist. check-release.ts runs them on publish, build-index.ts again before signing.
-import { checkPack, isSafeRelPath } from "@horizon/contracts";
+import { DEST_ROOT, checkPack, isSafeRelPath } from "@horizon/contracts";
 import { createHash } from "node:crypto";
 import type { Hashed } from "./archive.js";
+import { launcherTakes } from "./zip-names.js";
 
 export type Finding = { code: string; message: string; path?: string };
 export type CheckResult = { errors: Finding[]; flags: Finding[]; attest: { file: string; sha256: string; workflow: string; repo: string }[] };
 
-const CODE_EXT = /\.(dll|asi|exe|sys|scr|com|bat|cmd|ps1|vbs)$/i;
+/** What Windows or Linux runs, installs or loads, by name; `libx.so.1` is a library too. The same list as in the gateway (policy.ts) and the launcher (core/index.rs). */
+export const CODE_EXT = /\.(dll|asi|exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|so|sh|run|appimage|desktop|appx|msix)$|\.so(\.\d+)+$/i;
+
+/** A Windows or Linux program by its first bytes, whatever it is called. */
+function isProgram(b: Uint8Array): boolean {
+  if (b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46) return true; // ELF
+  if (b[0] !== 0x4d || b[1] !== 0x5a || b.length < 0x40) return false; // "MZ" alone can begin any data
+  const pe = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0x3c, true);
+  return pe + 4 <= b.length && b[pe] === 0x50 && b[pe + 1] === 0x45 && b[pe + 2] === 0 && b[pe + 3] === 0;
+}
 
 export function runChecks(pack: Hashed, expect: { ident: string; rev: string }): CheckResult {
   const errors: Finding[] = [], flags: Finding[] = [], attest: CheckResult["attest"] = [];
-  for (const f of pack.files) if (!isSafeRelPath(f.path)) errors.push({ code: "unsafe_path", message: "unsafe file name", path: f.path });
+  errors.push(...pack.nameProblems);
+  const named = new Set(pack.nameProblems.map((p) => p.path));
+  for (const f of pack.files) if (!isSafeRelPath(f.path) && !named.has(f.path)) errors.push({ code: "unsafe_path", message: "unsafe file name", path: f.path });
   const raw = pack.entries["pack.json"];
   if (!raw) return { errors: [...errors, { code: "no_manifest", message: "pack.json is missing" }], flags, attest };
   let json: unknown;
@@ -29,11 +41,18 @@ export function runChecks(pack: Hashed, expect: { ident: string; rev: string }):
   const m = r.manifest;
   if (m.ident !== expect.ident || m.rev !== expect.rev) errors.push({ code: "ident_mismatch", message: `pack says ${m.ident}@${m.rev}, the release is ${expect.ident}@${expect.rev}` });
 
+  // The launcher refuses the whole pack over one of these; the shared rules (checkPack) let a few rare ones through.
+  const listed = [...m.place.flatMap((p) => [p.src, ...(p.dest === null ? [] : [p.dest.slice(DEST_ROOT.length)])]), ...m.entry.map((e) => e.file), ...(m.launch ? [m.launch.exe] : [])];
+  for (const path of new Set(listed)) if (path && !launcherTakes(path)) errors.push({ code: "unsafe_path", message: "pack.json names a path the launcher cannot install", path });
+
   const has = new Set(pack.files.map((f) => f.path));
   const code = new Set([...m.entry.map((e) => e.file), ...(m.launch ? [m.launch.exe] : [])]);
   for (const f of pack.files) {
-    if (CODE_EXT.test(f.path) && !code.has(f.path)) errors.push({ code: "unlisted_code", message: "a program or library that is not an entry or the launch program", path: f.path });
+    const bytes = Object.hasOwn(pack.entries, f.path) ? pack.entries[f.path] : undefined;
+    if ((CODE_EXT.test(f.path) || (bytes && isProgram(bytes))) && !code.has(f.path)) errors.push({ code: "unlisted_code", message: "a program or library that is not an entry or the launch program", path: f.path });
   }
+  // "data.bin" installed as "x.so" is code once it is there.
+  for (const p of m.place) if (p.dest !== null && CODE_EXT.test(p.dest) && !code.has(p.src)) errors.push({ code: "unlisted_code", message: "installed under the name of a program or library, but not an entry or the launch program", path: p.src });
   for (const c of code) if (!has.has(c)) errors.push({ code: "entry_missing", message: "listed in pack.json but not in the archive", path: c });
   if (m.licenceFile && !has.has(m.licenceFile)) errors.push({ code: "licence_file_missing", message: "licenceFile is not in the archive", path: m.licenceFile });
   for (const [i, reuse] of (m.reuses ?? []).entries()) {
@@ -49,9 +68,16 @@ export function runChecks(pack: Hashed, expect: { ident: string; rev: string }):
     const f = pack.files.find((x) => x.path === o.file);
     if (!f) errors.push({ code: "output_missing", message: "a build output is not in the archive", path: o.file });
     else if (f.sha256 !== o.sha256) errors.push({ code: "output_hash", message: "the file differs from the build output's sha256", path: o.file });
-    else if (build?.attestation === "github" && m.source) attest.push({ file: o.file, sha256: o.sha256, workflow: build.workflow ?? "", repo: m.source.repo });
+    else if (build?.attestation === "github" && m.source) {
+      // These go to `gh attestation verify` on the runner: only a plain GitHub repository and workflow file name.
+      if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(m.source.repo) || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(build.workflow ?? "")) {
+        errors.push({ code: "attestation_source", message: "a GitHub attestation needs source.repo as https://github.com/owner/repo and build.workflow as .github/workflows/<name>.yml", path: o.file });
+      } else attest.push({ file: o.file, sha256: o.sha256, workflow: build.workflow!, repo: m.source.repo });
+    }
   }
-  if (build && !build.attestation) flags.push({ code: "needs_rebuild", message: "reproducible build without an attestation: a reviewer rebuilds it and compares the hashes" });
+  // Only GitHub attestations are verified here. Anything else (none, or "slsa", which nothing checks yet) is treated alike:
+  // a reviewer rebuilds it and compares the hashes.
+  if (build && build.attestation !== "github") flags.push({ code: "needs_rebuild", message: build.attestation ? `a "${build.attestation}" attestation is not verified here: a reviewer rebuilds it and compares the hashes` : "reproducible build without an attestation: a reviewer rebuilds it and compares the hashes" });
   return { errors, flags, attest };
 }
 

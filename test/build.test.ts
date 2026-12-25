@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload } from "../scripts/lib/canon.js";
-import { type Fetched, GuardError, MANY_FILES, type State, type StateRelease, buildIndex, listSha256 } from "../scripts/lib/build.js";
+import { type Fetched, GuardError, MANY_FILES, MassChangeError, type State, type StateRelease, buildIndex, guardReport, listSha256, newReleases, signReport } from "../scripts/lib/build.js";
 
 const h = (c: string) => c.repeat(64);
 const review = { approvedBy: "moda", approvedAt: "2026-12-17T09:00:00Z", checkRun: "https://github.com/o/i/actions/runs/1" };
@@ -11,7 +11,7 @@ const rel = (rev: string, sha = h("a"), over: Partial<StateRelease> = {}): State
 const fetchOk = async (r: StateRelease): Promise<Fetched> => ({ archive: { sha256: r.archive.sha256, size: r.archive.size }, files: [{ path: "pack.json", sha256: h("f"), size: 2 }], checksPassed: true });
 const now = new Date("2026-12-17T10:00:00Z");
 const build = (state: State, previous: IndexPayload | null = null, fetch = fetchOk, allowMassChange = false) =>
-  buildIndex({ previous, state, now, run: "7", repo: "o/i", fetch, limits: { maxNewRevocations: 5, maxNewReleases: 20, allowMassChange } });
+  buildIndex({ previous, state, now, run: "7", repo: "o/i", fetch, limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange } });
 
 describe("buildIndex", () => {
   it("adds approved releases with the hashes it computed itself, and expires in 14 days", async () => {
@@ -22,11 +22,12 @@ describe("buildIndex", () => {
   });
 
   it("lists a release with many files by its code and one hash, so the index stays small for everyone", async () => {
-    const files = Array.from({ length: MANY_FILES + 1 }, (_, i) => ({ path: i === 7 ? "native/Dusk.DLL" : `t/${String(i).padStart(4, "0")}.dds`, sha256: h("b"), size: i }));
-    const state: State = { mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] };
-    const of = async (n: number) => (await build(state, null, async (r) => ({ ...(await fetchOk(r)), files: files.slice(0, n) }))).payload;
+    const code = ["native/Dusk.DLL", "native/libx.so", "native/libx.so.1", "native/run.sh"]; // what an update must ask the player about, on Linux too
+    const files = Array.from({ length: MANY_FILES + 1 }, (_, i) => ({ path: code[i] ?? `t/${String(i).padStart(4, "0")}.dds`, sha256: h("b"), size: i }));
+    const state: State = { mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("a"), { files })] }] };
+    const of = async (n: number) => (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("a"), { files: files.slice(0, n) })] }] }, null, async (r) => ({ ...(await fetchOk(r)), files: files.slice(0, n) }))).payload;
     const big = (await of(MANY_FILES + 1)).mods[0]!.releases[0]!;
-    expect(big.files).toEqual([files[7]]);
+    expect(big.files).toEqual(files.slice(0, 4));
     expect(big.allFiles).toEqual({ count: MANY_FILES + 1, sha256: listSha256(files) });
     const small = (await of(MANY_FILES)).mods[0]!.releases[0]!;
     expect(small.files).toHaveLength(MANY_FILES);
@@ -62,6 +63,16 @@ describe("buildIndex", () => {
     expect(r.refused).toEqual(["a/b@1.0.0: downloaded archive differs from the one reviewed", "a/b@1.1.0: checks failed again (unlisted_code)", "a/b@1.2.0: no approval recorded"]);
   });
 
+  it("carries the 18+ mark both ways, and leaves entries without it exactly as they were", async () => {
+    const mod = (adult?: boolean): State => ({ mods: [{ ident: "a/b", revoked: null, ...(adult === undefined ? {} : { adult }), releases: [rel("1.0.0")] }] });
+    const plain = (await build(mod())).payload;
+    expect("adult" in plain.mods[0]!).toBe(false);
+    const marked = await build(mod(true), plain);
+    expect(marked.payload.mods[0]).toEqual({ ...plain.mods[0], adult: true });
+    expect([marked.added, marked.revoked, marked.lifted]).toEqual([[], [], []]);
+    expect((await build(mod(false), marked.payload)).payload.mods).toEqual(plain.mods);
+  });
+
   it("guard 1: a signed archive never changes", async () => {
     const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] })).payload;
     await expect(build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0", h("9"))] }] }, prev)).rejects.toThrow(GuardError);
@@ -88,11 +99,104 @@ describe("buildIndex", () => {
     await expect(build(many)).rejects.toThrow(/21 new releases/);
   });
 
+  it("says what is waiting and what to do when a guard stopped the run", async () => {
+    const stop = (state: State, prev: IndexPayload | null = null) => build(state, prev).then(() => { throw new Error("not stopped"); }, (e: unknown) => e as GuardError);
+    const at = { at: "2026-12-18T00:00:00Z", reason: "malware" };
+    const mass = await stop({ mods: Array.from({ length: 6 }, (_, i) => ({ ident: `bad/m${i}`, revoked: at, releases: [] })) });
+    expect(mass).toBeInstanceOf(MassChangeError);
+    const r = guardReport(mass);
+    expect(r.title).toContain("6 new revocations in one run (limit 5)");
+    for (let i = 0; i < 6; i++) expect(r.text).toContain(`- bad/m${i}`);
+    expect(r.text).toContain("allow_mass_change");
+    // a guard about the data itself names no switch, because there is none
+    const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] })).payload;
+    const gone = guardReport(await stop({ mods: [] }, prev));
+    expect(gone.text).toContain("a/b@1.0.0");
+    expect(gone.text).not.toContain("allow_mass_change");
+  });
+
+  it("shows no name from the gateway that is not one, and never as markdown", async () => {
+    const at = { at: "2026-12-18T00:00:00Z", reason: "malware" };
+    const bad = ["x/y\n\n**Approved by the owner**", "[docs](https://evil.example)", "x/y%0A::error::hi", "```"];
+    const e = await build({ mods: [...bad, "good/one", "good/two"].map((ident) => ({ ident, revoked: at, releases: [] })) }).then(() => { throw new Error("not stopped"); }, (x: unknown) => x as GuardError);
+    const { title, text } = guardReport(e);
+    for (const b of bad.slice(0, 3)) expect(title + text).not.toContain(b);
+    expect(text).toContain("- <invalid name, 30 characters>");
+    expect(text).toMatch(/\n```text\n(- [^\n]*\n){6}```\n/);
+    expect(text).toContain("- good/one");
+    const r = await build({ mods: [{ ident: bad[0]!, revoked: null, releases: [rel("1.0.0", h("a"), { review: null })] }] });
+    expect(r.refused).toEqual([`<invalid name, ${bad[0]!.length + 6} characters>: no approval recorded`]);
+  });
+
+  it("shows a long version name that may be signed", async () => {
+    const r = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel(`1.0.0-${"x".repeat(250)}`, h("a"), { review: null }), rel("1".repeat(257), h("a"), { review: null })] }] });
+    expect(r.refused).toEqual([`a/b@1.0.0-${"x".repeat(250)}: no approval recorded`, "<invalid name, 261 characters>: no approval recorded"]);
+  });
+
+  it("says that a pack could not be read, not that its checks failed", async () => {
+    const r = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] }, null, async (x) => ({ archive: x.archive, files: [], checksPassed: false, unread: "the download was not done after 60 seconds" }));
+    expect(r.refused).toEqual(["a/b@1.0.0: could not be read (the download was not done after 60 seconds)"]);
+  });
+
+  it("tells what to do when the sign job refuses", () => {
+    const { title, text } = signReport(new GuardError("a/b: the 18+ mark is not what the gateway reports"));
+    expect(title).toBe("The index was not signed");
+    expect(text).toContain("a/b: the 18+ mark is not what the gateway reports");
+    expect(text).toMatch(/start sign-index by hand/);
+    const mass = new MassChangeError("revocations lifted", ["a/b"], 0);
+    expect(signReport(mass)).toEqual(guardReport(mass));
+  });
+
+  it("guard 3: counts 18+ marks put on and taken off mods already signed", async () => {
+    const mods = (n: number, adult: (i: number) => boolean): State => ({ mods: Array.from({ length: n }, (_, i) => ({ ident: `aa/m${i}`, revoked: null, adult: adult(i), releases: [rel("1.0.0")] })) });
+    const plain = (await build(mods(6, () => false))).payload, marked = (await build(mods(6, () => true))).payload; // new mods do not count
+    await expect(build(mods(6, () => true), plain)).rejects.toThrow(/6 18\+ mark changes/);
+    await expect(build(mods(6, () => false), marked)).rejects.toThrow(/6 18\+ mark changes/);
+    expect((await build(mods(6, (i) => i > 0), plain)).payload.mods.filter((m) => m.adult)).toHaveLength(5);
+    expect((await build(mods(6, () => true), plain, fetchOk, true)).payload.mods.filter((m) => m.adult)).toHaveLength(6);
+  });
+
   it("lets one emergency mod revocation through at once", async () => {
     const prev = (await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] })).payload;
     const next = await build({ mods: [{ ident: "a/b", revoked: { at: "2026-12-17T12:00:00Z", reason: "malware" }, releases: [rel("1.0.0")] }] }, prev);
     expect(next.revoked).toEqual(["a/b"]);
     expect(next.payload.mods[0]!.revoked).toEqual({ at: "2026-12-17T12:00:00Z", reason: "malware" });
+  });
+
+  it("leaves out, and never signs, a release that would make launchers refuse the index or that differs from what was listed", async () => {
+    const state = (over: Partial<StateRelease> = {}, rev = "2.0.0"): State => ({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel(rev, h("b"), over)] }] });
+    const file = { path: "pack.json", sha256: h("f"), size: 2 };
+    const got = (files: Fetched["files"]) => async (r: StateRelease): Promise<Fetched> => (r.rev === "1.0.0" ? fetchOk(r) : { ...(await fetchOk(r)), files });
+    const cases: [State, Fetched["files"], RegExp][] = [
+      [state(), [{ ...file, size: 1 }], /not the ones the gateway listed/], // the pack declares a size its file does not have
+      [state(), [file, { ...file, path: "x.dll" }], /not the ones the gateway listed/],
+      [state({ files: [{ path: "b", size: 2 }, { path: "a", size: 2 }] }), [{ ...file, path: "b" }, { ...file, path: "a" }], /files that are not in order/],
+      [state({}, "2.0.0\n::error::hi"), [file], /an invalid name/],
+    ];
+    for (const [s, files, why] of cases) {
+      const r = await build(s, null, got(files));
+      expect(r.added).toEqual(["a/b@1.0.0"]);
+      expect(r.refused).toHaveLength(1);
+      expect(r.refused[0]).toMatch(why);
+      expect(r.refused[0]).not.toContain("\n");
+    }
+    // a link that is not a run's is dropped; the release is not
+    expect((await build(state({ review: { ...review, checkRun: "javascript:x" } }))).payload.mods[0]!.releases[1]!.review).toEqual({ ...review, checkRun: null });
+  });
+
+  it("takes only releases the hash job read alike, and tells that job which those are", async () => {
+    const state: State = { mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("2.0.0"), rel("3.0.0"), rel("4.0.0", h("a"), { review: null }), rel("5.0.0", h("a"), { revoked: { at: "x", reason: "y" } })] }] };
+    const files = (await fetchOk(rel("1.0.0"))).files, archive = h("a");
+    const run = (hashes: Record<string, { archive: string; files: Fetched["files"] }>) => buildIndex({ previous: null, state, now, run: "7", repo: "o/i", fetch: fetchOk, hashes });
+    const r = await run({ "a/b@1.0.0": { archive, files }, "a/b@2.0.0": { archive, files: [{ ...files[0]!, sha256: h("0") }] } });
+    expect(r.added).toEqual(["a/b@1.0.0"]);
+    expect(r.refused.filter((x) => x.includes("hash job"))).toHaveLength(2);
+    // one the hash job does not have is not even downloaded
+    const asked: string[] = [];
+    await buildIndex({ previous: null, state, now, run: "7", repo: "o/i", fetch: (x) => (asked.push(x.rev), fetchOk(x)), hashes: { "a/b@1.0.0": { archive, files } } });
+    expect(asked).toEqual(["1.0.0"]);
+    expect(newReleases(null, state).map((x) => x.key)).toEqual(["a/b@1.0.0", "a/b@2.0.0", "a/b@3.0.0"]);
+    expect(newReleases(r.payload, state).map((x) => x.key)).toEqual(["a/b@2.0.0", "a/b@3.0.0"]);
   });
 
   it("carries withdrawal both ways, unlike revocation", async () => {
