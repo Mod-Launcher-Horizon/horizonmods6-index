@@ -1,10 +1,19 @@
 # Started by the gateway after an approval or a revocation, and daily so expiresAt stays fresh.
-# Jobs: state (reads the gateway), build (downloads untrusted packs; no OIDC token, so it cannot sign or reach the gateway),
-# sign (index-signing environment; checks the payload against the previous index and the gateway's state, which it reads itself), publish (sends it to the gateway)
-# and mirror (commits it to the published branch). Nothing here restores a package cache another workflow could have written.
+# The jobs, one after the other:
+#   state    reads the previous index and the approved releases from the gateway.
+#   hash     downloads the new packs and hashes their files, nothing else.
+#   build    downloads and checks the new packs, and writes the payload.
+#   sign     (index-signing environment) reads the gateway's state again, checks the payload against it, the previous index
+#            and the hashes, and signs.
+#   publish  sends the signed index to the gateway.
+#   mirror   commits it to the published branch.
+# hash and build handle untrusted packs, so they get no OIDC token: they can neither sign nor reach the gateway.
+# Any job of a run can replace an artifact. So hash, build and sign give the sha256 of their file as a job output, which no
+# other job can change, and whoever takes the file checks it. The state file needs no such check: sign reads the state itself.
+# Nothing here restores a package cache another workflow could have written.
 # Signing is keyless: no secret exists anywhere. The sign job proves its identity (this workflow, on main) to Sigstore
 # through its GitHub OIDC token, and launchers pin exactly that identity. That proves which workflow signed, not that
-# anyone approved: branch protection on main (2 reviews, code owners) is what makes this workflow trustworthy.
+# anyone approved: branch protection on main (a second person's review, from the code owners) is what makes this workflow trustworthy.
 name: sign-index
 on:
   workflow_dispatch:
@@ -43,12 +52,14 @@ jobs:
           FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: state, path: "previous.json\nstate.json" }
-  build:
-    # Downloads and unpacks untrusted packs, so it gets no OIDC token: it can neither sign nor call the gateway.
+  hash:
+    # Hashes the files of new releases and does nothing else with the packs. The sign job compares the build job's payload with
+    # this, so one job taken over by a pack is not enough to sign a wrong hash. No OIDC token here either.
     needs: state
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: { contents: read }
+    outputs: { sha256: "${{ steps.sum.outputs.sha256 }}" }   # no other job can change this, unlike the artifact
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -58,17 +69,45 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
+      - run: pnpm tsx scripts/hash-releases.ts in/previous.json in/state.json hashes.json
+      - id: sum
+        run: echo "sha256=$(sha256sum hashes.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: hashes, path: hashes.json }
+  build:
+    # Downloads and unpacks untrusted packs, so it gets no OIDC token: it can neither sign nor call the gateway.
+    needs: [state, hash]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read }
+    outputs: { sha256: "${{ steps.sum.outputs.sha256 }}" }   # as in the hash job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { submodules: recursive, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: state, path: in }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: hashes, path: in/hashes }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
       - run: pnpm tsx scripts/build-index.ts in/previous.json payload.json
         env:
           STATE_FILE: in/state.json
+          HASHES_FILE: in/hashes/hashes.json
           ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
+      - id: sum
+        run: echo "sha256=$(sha256sum payload.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: payload, path: payload.json }
   sign:
-    needs: build
+    needs: [hash, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: index-signing
     permissions: { contents: read, id-token: write }
+    outputs: { sha256: "${{ steps.sum.outputs.sha256 }}" }   # as in the hash job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -80,7 +119,9 @@ jobs:
           [ "$head" = "$SHA" ] || { echo "::error::this run is not on the current main ($head): start a new run"; exit 1; }
       # Into a folder of its own: a compromised build job could name its files like the scripts this job runs.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: payload, path: in }
+        with: { name: payload, path: in/payload }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: hashes, path: in/hashes }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
@@ -89,23 +130,31 @@ jobs:
         env:
           GATEWAY: ${{ vars.GATEWAY }}
           FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}
-      - run: pnpm tsx scripts/sign-index.ts previous.json state.json in/payload.json index.json
+      - run: pnpm tsx scripts/sign-index.ts previous.json state.json in/hashes/hashes.json in/payload/payload.json index.json
         env:
+          HASHES_SHA256: ${{ needs.hash.outputs.sha256 }}
+          PAYLOAD_SHA256: ${{ needs.build.outputs.sha256 }}
           ALLOW_MASS_CHANGE: ${{ env.MAINTAINER_RUN == 'true' && inputs.allow_mass_change }}
           FRESH_START: ${{ env.MAINTAINER_RUN == 'true' && inputs.fresh_start }}
       - run: pnpm tsx scripts/verify-index.ts index.json
+      - id: sum
+        run: echo "sha256=$(sha256sum index.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: signed, path: index.json }
   publish:
     # The gateway first: it is what launchers read, and the next run builds on what it holds.
     needs: sign
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: { contents: read, id-token: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: signed, path: signed }
+      - name: The file the sign job wrote, not one another job put in its place
+        env: { SHA256: "${{ needs.sign.outputs.sha256 }}" }
+        run: echo "$SHA256  signed/index.json" | sha256sum --check --strict
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
@@ -114,13 +163,17 @@ jobs:
         env: { GATEWAY: "${{ vars.GATEWAY }}" }
   mirror:
     # A public copy on the published branch. The only job with a write token, and it installs and runs nothing.
-    needs: publish
+    needs: [sign, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: signed, path: signed }
+      - name: The file the sign job wrote, not one another job put in its place
+        env: { SHA256: "${{ needs.sign.outputs.sha256 }}" }
+        run: echo "$SHA256  signed/index.json" | sha256sum --check --strict
       - name: Commit to the published branch
         env: { REASON: "${{ inputs.reason }}" }
         run: |

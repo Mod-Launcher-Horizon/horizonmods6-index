@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
-import { type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
-import { checkSuccessor } from "../scripts/lib/successor.js";
+import { type Hashes, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
+import { checkSuccessor as realCheck, issuedNow } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
 const rel = (rev: string, over: Partial<Release> = {}): Release => ({
@@ -12,15 +12,22 @@ const rel = (rev: string, over: Partial<Release> = {}): Release => ({
 const index = (seq: number, mods: IndexPayload["mods"], o: Partial<IndexPayload> = {}): IndexPayload => ({
   kind: "horizon.index", schema: 1, seq, issuedAt: "2026-12-22T12:00:00Z", expiresAt: "2027-01-05T12:00:00Z", source: { repo: "x", run: "7" }, mods, ...o,
 });
-const prev = index(4, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0")] }]);
-/** The gateway's state for these mods: what it approved, with nothing revoked or overturned. */
-const stateOf = (mods: IndexPayload["mods"], over: Partial<StateRelease> = {}): State => ({ mods: mods.map((m) => ({ ident: m.ident, revoked: null, releases: m.releases.map((r) => ({ ...r, revoked: null, ...over })) })) });
+const prev = index(4, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0")] }]);
+/** The gateway's state for these mods: it approved them, and reports the same revocations and withdrawals; nothing is overturned. */
+const stateOf = (mods: IndexPayload["mods"], over: Partial<StateRelease> = {}): State => ({ mods: mods.map((m) => ({ ident: m.ident, revoked: m.revoked, releases: m.releases.map((r) => ({ ...r, ...over })) })) });
+/** What an honest hash job writes: here, what the payload says. */
+const hashesOf = (mods: IndexPayload["mods"]): Hashes => Object.fromEntries(mods.flatMap((m) => m.releases.map((r) => [`${m.ident}@${r.rev}`, { archive: r.archive.sha256, files: r.files }])));
+const checkSuccessor = (before: IndexPayload | null, next: IndexPayload, o: Omit<Parameters<typeof realCheck>[2], "hashes"> & { hashes?: Hashes }) => {
+  let hashes = {};
+  try { hashes = hashesOf(next.mods); } catch { /* a payload that is not one */ }
+  realCheck(before, next, { hashes, ...o });
+};
 const ok = (next: IndexPayload, o = {}) => checkSuccessor(prev, next, { now, run: "7", state: stateOf(next.mods), ...o });
 
 describe("the sign job's own check against the previous index", () => {
   it("passes a next index that only adds, revokes or withdraws", () => {
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0", { withdrawn: true }), rel("1.1.0")] }]))).not.toThrow();
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0", { revoked: { at: "2026-12-22T11:00:00Z", reason: "malware" } })] }]))).not.toThrow();
+    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { withdrawn: true }), rel("1.1.0")] }]))).not.toThrow();
+    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { revoked: { at: "2026-12-22T11:00:00Z", reason: "malware" } })] }]))).not.toThrow();
   });
 
   it("refuses a seq that does not follow by one, and no previous index without a fresh start", () => {
@@ -31,10 +38,10 @@ describe("the sign job's own check against the previous index", () => {
   });
 
   it("refuses changed or missing signed entries", () => {
-    expect(() => ok(index(5, []))).toThrow(/o\/a disappeared/);
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [] }]))).toThrow(/o\/a@1.0.0 disappeared/);
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0", { archive: { sha256: "f".repeat(64), size: 10, at: "x" } })] }]))).toThrow(/signed data changed/);
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0"), rel("2.0.0", { revoked: { at: "x", reason: "y" } })] }]))).toThrow(/arrive revoked/);
+    expect(() => ok(index(5, []))).toThrow(/oo\/aa disappeared/);
+    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [] }]))).toThrow(/oo\/aa@1.0.0 disappeared/);
+    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { archive: { sha256: "f".repeat(64), size: 10, at: "x" } })] }]))).toThrow(/signed data changed/);
+    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), rel("2.0.0", { revoked: { at: "x", reason: "y" } })] }]))).toThrow(/arrive revoked/);
   });
 
   it("refuses a validity window that is not now, or longer than an index lives, and a payload from another run", () => {
@@ -45,13 +52,13 @@ describe("the sign job's own check against the previous index", () => {
 
   it("refuses a mod or a release listed twice: a launcher reads the first one", () => {
     const changed = rel("1.0.0", { archive: { sha256: "f".repeat(64), size: 10, at: "x" } });
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [changed] }, ...prev.mods]))).toThrow(/o\/a is listed twice/);
-    expect(() => ok(index(5, [{ ident: "o/a", revoked: null, releases: [changed, rel("1.0.0")] }]))).toThrow(/o\/a@1.0.0 is listed twice/);
+    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [changed] }, ...prev.mods]))).toThrow(/oo\/aa is listed twice/);
+    expect(() => ok(index(5, [{ ident: "oo/aa", revoked: null, releases: [changed, rel("1.0.0")] }]))).toThrow(/oo\/aa@1.0.0 is listed twice/);
   });
 
   it("lifts or changes a signed revocation only when the gateway reports a newer overturn by two admins", () => {
     const revoked = { at: "2026-12-20T00:00:00Z", reason: "malware" };
-    const before = index(4, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0", { revoked })] }, { ident: "o/b", revoked, releases: [rel("1.0.0")] }]);
+    const before = index(4, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { revoked })] }, { ident: "oo/bb", revoked, releases: [rel("1.0.0")] }]);
     const lift = (which: number, now2: typeof revoked | null, overturned: StateRelease["overturned"], still: typeof revoked | null = null) => {
       const next = index(5, structuredClone(before.mods));
       if (which) next.mods[1]!.revoked = now2; else next.mods[0]!.releases[0]!.revoked = now2;
@@ -69,26 +76,152 @@ describe("the sign job's own check against the previous index", () => {
   });
 
   it("adds only what the gateway approved", () => {
-    const next = index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0"), rel("1.1.0")] }]);
-    expect(() => ok(next, { state: stateOf(prev.mods) })).toThrow(/o\/a@1.1.0: not what the gateway approved/);
+    const next = index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), rel("1.1.0")] }]);
+    expect(() => ok(next, { state: stateOf(prev.mods) })).toThrow(/oo\/aa@1.1.0: not what the gateway approved/);
     expect(() => ok(next, { state: stateOf(next.mods, { review: null }) })).toThrow(/not what the gateway approved/);
     expect(() => ok(next, { state: stateOf(next.mods, { archive: { sha256: "e".repeat(64), size: 10, at: "x" } }) })).toThrow(/not what the gateway approved/);
   });
 
+  it("takes an 18+ mark, on or off, only when the gateway reports it, and not many at once", () => {
+    const many = (adult: boolean) => Array.from({ length: 6 }, (_, i) => ({ ident: `oo/m${i}`, revoked: null, ...(adult ? { adult: true as const } : {}), releases: [rel("1.0.0")] }));
+    const state = (adult: boolean, others = adult): State => ({ mods: stateOf(many(false)).mods.map((m, i) => ({ ...m, adult: i ? others : adult })) });
+    for (const on of [true, false]) {
+      const next = many(!on).map((m, i) => (i ? m : many(on)[0]!));
+      expect(() => checkSuccessor(index(4, many(!on)), index(5, next), { now, state: state(on, !on) })).not.toThrow();
+      expect(() => checkSuccessor(index(4, many(!on)), index(5, next), { now, state: state(!on) })).toThrow(/oo\/m0: the 18\+ mark is not what the gateway reports/);
+      expect(() => checkSuccessor(index(4, many(!on)), index(5, many(on)), { now, state: state(on) })).toThrow(/6 18\+ mark changes/);
+      expect(() => checkSuccessor(index(4, []), index(5, many(on)), { now, state: state(!on) })).toThrow(/18\+ mark/);
+    }
+  });
+
   it("keeps the mass-change limits unless a maintainer lifted them", () => {
-    const many = index(5, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0"), ...Array.from({ length: 21 }, (_, i) => rel(`2.0.${i}`))] }]);
+    const many = index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), ...Array.from({ length: 21 }, (_, i) => rel(`2.0.${i}`))] }]);
     expect(() => ok(many)).toThrow(/21 new releases/);
-    expect(() => ok(many, { limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, allowMassChange: true } })).not.toThrow();
+    expect(() => ok(many, { limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: true } })).not.toThrow();
+  });
+
+  it("signs no revocation the gateway does not report, and leaves none out", () => {
+    const revoked = { at: "2026-12-22T11:00:00Z", reason: "malware" };
+    const plain = prev.mods, badMod = [{ ...plain[0]!, revoked }], badRelease = [{ ...plain[0]!, releases: [rel("1.0.0", { revoked })] }];
+    const unsigned = [...plain, { ident: "oo/new", revoked, releases: [] }];
+    for (const real of [badMod, badRelease, unsigned]) {
+      expect(() => ok(index(5, real))).not.toThrow();
+      expect(() => ok(index(5, real), { state: stateOf(plain) }), "made up").toThrow(/not what the gateway reports|does not report this mod/);
+      expect(() => ok(index(5, plain), { state: stateOf(real) }), "left out").toThrow(/not what the gateway reports|is left out/);
+    }
+    expect(() => ok(index(5, badMod), { state: stateOf([{ ...plain[0]!, revoked: { ...revoked, reason: "other" } }]) })).toThrow(/not what the gateway reports/);
+    // allow_mass_change lifts the limits, not this
+    expect(() => ok(index(5, badMod), { state: stateOf(plain), limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: true } })).toThrow(/not what the gateway reports/);
+  });
+
+  it("keeps a signed revocation the gateway forgot, and lifts one that two admins overturned", () => {
+    const revoked = { at: "2026-12-20T00:00:00Z", reason: "malware" }, overturned = { at: "2026-12-21T00:00:00Z", askedBy: "chief", approvedBy: "boss" };
+    const before = index(4, [{ ident: "oo/aa", revoked, releases: [rel("1.0.0")] }]);
+    const check = (state: State) => () => checkSuccessor(before, index(5, before.mods), { now, run: "7", state });
+    const forgot = stateOf(prev.mods);
+    expect(check(forgot)).not.toThrow();
+    expect(check({ mods: [{ ...forgot.mods[0]!, overturned }] })).toThrow(/overturned is not lifted/);
+  });
+
+  it("refuses an 18+ mark or a withdrawal that is not the gateway's, also when the payload changes nothing", () => {
+    const mod = prev.mods[0]!, marked = [{ ...mod, adult: true as const }], withdrawn = [{ ...mod, releases: [rel("1.0.0", { withdrawn: true })] }];
+    const state = (adult: boolean): State => ({ mods: stateOf(prev.mods).mods.map((m) => ({ ...m, adult })) });
+    expect(() => checkSuccessor(prev, index(5, prev.mods), { now, state: state(true) })).toThrow(/18\+ mark is not what/);
+    expect(() => checkSuccessor(index(4, marked), index(5, marked), { now, state: state(false) })).toThrow(/18\+ mark is not what/);
+    expect(() => ok(index(5, prev.mods), { state: stateOf(withdrawn) })).toThrow(/oo\/aa@1.0.0: withdrawn is not what/);
+    expect(() => ok(index(5, withdrawn), { state: stateOf(prev.mods) })).toThrow(/withdrawn is not what/);
+    const added = [{ ...mod, releases: [rel("1.0.0"), rel("1.1.0", { withdrawn: true })] }];
+    expect(() => ok(index(5, added), { state: stateOf([{ ...mod, releases: [rel("1.0.0"), rel("1.1.0")] }]) })).toThrow(/oo\/aa@1.1.0: withdrawn is not what/);
+  });
+
+  it("refuses signed entries the gateway no longer reports", () => {
+    expect(() => ok(index(5, prev.mods), { state: { mods: [] } })).toThrow(/does not report this mod/);
+    expect(() => ok(index(5, prev.mods), { state: { mods: [{ ident: "oo/aa", revoked: null, releases: [] }] } })).toThrow(/does not report this release/);
+  });
+
+  it("refuses names that are not one, and puts nothing of them into the error", () => {
+    const hostile = "x\n::error::hi";
+    const bad = [hostile, "o/a", "OO/aa", "oo/aa\n", ["oo/aa"] as unknown as string, undefined as unknown as string];
+    const errorOf = (f: () => void) => { try { f(); } catch (e) { return (e as Error).message; } return "not refused"; };
+    for (const ident of bad) {
+      const next = index(5, [...prev.mods, { ident, revoked: null, releases: [] }]);
+      expect(errorOf(() => ok(next))).toBe("mod 2 of the payload has an invalid name");
+    }
+    const next = index(5, [{ ...prev.mods[0]!, releases: [rel("1.0.0"), rel(hostile)] }]);
+    expect(errorOf(() => ok(next))).toBe("release 2 of oo/aa has an invalid name");
+    expect(errorOf(() => ok(index(hostile as unknown as number, prev.mods)))).toBe("seq NaN does not follow the previous index (4)");
+    const twice = { ident: hostile, revoked: null, releases: [] };
+    expect(errorOf(() => ok(index(5, prev.mods), { state: { mods: [...stateOf(prev.mods).mods, twice, twice] } }))).toBe("not refused");
+  });
+
+  it("refuses a payload a launcher could not read, or with a field nobody writes", () => {
+    const with2 = (over: object) => index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), { ...rel("1.1.0"), ...over } as Release] }]);
+    const f = (path: string, sha = "b".repeat(64), size: unknown = 2) => ({ path, sha256: sha, size });
+    const bad: [string, object][] = [
+      ["hash that is none", { files: [f("pack.json", "zz")] }], ["upper case hash", { files: [f("pack.json", "B".repeat(64))] }], ["size that is none", { files: [f("pack.json", undefined, -1)] }],
+      ["order", { files: [f("b"), f("a")] }], ["repeated file", { files: [f("a"), f("a")] }], ["emoji order", { files: [f("\u{1F600}"), f("\uFF01")] }],
+      ["no files", { files: [] }], ["allFiles", { allFiles: { count: 1, sha256: "a".repeat(64) } }], ["authorSig", { authorSig: "x" }], ["createdAt", { createdAt: "x" }],
+      ["checkRun", { review: { ...rel("1").review, checkRun: "javascript:alert(1)" } }], ["checkRun type", { review: { ...rel("1").review, checkRun: 5 } }], ["builds", { builds: [1] }], ["withdrawn", { withdrawn: 1 }],
+    ];
+    for (const [what, over] of bad) {
+      const next = with2(over);
+      // even when the gateway and the hash job say the same
+      expect(() => ok(next), what).toThrow(/release 2 of oo\/aa has /);
+    }
+    expect(() => ok(with2({ files: [f("\uFF01"), f("\u{1F600}")] }))).not.toThrow();
+    // the launcher reads "nsfw" as another name of "adult"
+    for (const over of [{ nsfw: true }, { adult: false }, { x: 1 }]) expect(() => ok(index(5, [{ ...prev.mods[0]!, ...over } as never])), JSON.stringify(over)).toThrow(/oo\/aa has unknown, missing or invalid fields/);
+    expect(() => ok({ ...index(5, prev.mods), extra: 1 } as never)).toThrow(/not an index payload/);
+    // Date.parse takes these; the launcher does not
+    for (const issuedAt of ["Tue, 22 Dec 2026 12:00:00 GMT", "2026-12-22T13:00:00+01:00", "2026-12-22T12:00Z"]) expect(() => ok(index(5, prev.mods, { issuedAt }))).toThrow(/must be UTC timestamps/);
+    expect(() => ok(index(5, prev.mods), { repo: "y" })).toThrow(/another repository/);
+  });
+
+  it("takes the files of a new release only as the gateway listed them and the hash job hashed them", () => {
+    const code = { path: "a.dll", sha256: "c".repeat(64), size: 5 }, manifest = rel("1").files[0]!;
+    const next = (files: Release["files"]) => index(5, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", { files })] }]);
+    const honest = next([code, manifest]);
+    const o = { state: stateOf(honest.mods), hashes: hashesOf(honest.mods) };
+    expect(() => ok(honest, o)).not.toThrow();
+    expect(() => ok(next([manifest]), o), "code left out").toThrow(/oo\/aa@1.1.0: its files are not the ones the gateway reports/);
+    expect(() => ok(next([{ ...code, size: 6 }, manifest]), o)).toThrow(/not the ones the gateway reports/);
+    expect(() => ok(next([{ ...code, sha256: "d".repeat(64) }, manifest]), o)).toThrow(/not the ones the hash job got/);
+    expect(() => ok(honest, { ...o, hashes: {} })).toThrow(/not the ones the hash job got/);
+    expect(() => ok(honest, { ...o, hashes: { "oo/aa@1.1.0": { archive: "e".repeat(64), files: [code, manifest] } } })).toThrow(/not the ones the hash job got/);
+    // what was signed before needs no hashes: it may not change at all
+    expect(() => ok(index(5, prev.mods), { hashes: {} })).not.toThrow();
   });
 
   it("accepts what the build job makes of the gateway's state: an added release, and lifted revocations", async () => {
     const revoked = { at: "2026-12-20T00:00:00Z", reason: "malware" }, overturned = { at: "2026-12-21T00:00:00Z", askedBy: "chief", approvedBy: "boss" };
-    const before = index(4, [{ ident: "o/a", revoked: null, releases: [rel("1.0.0", { revoked })] }, { ident: "o/empty", revoked, releases: [] }]);
-    const state = stateOf([{ ident: "o/a", revoked: null, releases: [rel("1.0.0"), rel("1.1.0")] }, { ident: "o/empty", revoked: null, releases: [] }]);
+    const before = index(4, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { revoked })] }, { ident: "oo/empty", revoked, releases: [] }]);
+    const state = stateOf([{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0"), rel("1.1.0")] }, { ident: "oo/empty", revoked: null, releases: [] }]);
     state.mods[0]!.releases[0]!.overturned = overturned;
     state.mods[1]!.overturned = overturned;
     const { payload, lifted, added } = await buildIndex({ previous: before, state, now, run: "7", repo: "x", fetch: async (r) => ({ archive: r.archive, files: rel(r.rev).files, checksPassed: true }) });
-    expect([lifted, added]).toEqual([["o/a@1.0.0", "o/empty"], ["o/a@1.1.0"]]);
+    expect([lifted, added]).toEqual([["oo/aa@1.0.0", "oo/empty"], ["oo/aa@1.1.0"]]);
     expect(() => checkSuccessor(before, payload, { now, run: "7", state })).not.toThrow();
+  });
+
+  it("signs on when the gateway reports a field the index does not have, and leaves the field out", async () => {
+    const revoked = { at: "2026-12-22T11:00:00Z", reason: "malware", by: "chief" };
+    const state = stateOf([{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0", { revoked }), rel("1.1.0")] }, { ident: "oo/bb", revoked: { ...revoked, ref: "r-1" }, releases: [] }]);
+    Object.assign(state.mods[0]!.releases[1]!.archive, { mirror: "x" });
+    const { payload } = await buildIndex({ previous: prev, state, now, run: "7", repo: "x", fetch: async (r) => ({ archive: r.archive, files: rel("x").files, checksPassed: true }) });
+    expect(payload.mods.map((m) => m.revoked)).toEqual([null, { at: revoked.at, reason: "malware", ref: "r-1" }]);
+    expect(payload.mods[0]!.releases[0]!.revoked).toEqual({ at: revoked.at, reason: "malware" });
+    expect(Object.keys(payload.mods[0]!.releases[1]!.archive).sort()).toEqual(["at", "sha256", "size"]);
+    expect(() => ok(payload, { state })).not.toThrow();
+    // what the index does have still has to match
+    payload.mods[1]!.revoked!.reason = "other";
+    expect(() => ok(payload, { state })).toThrow(/not what the gateway reports/);
+  });
+
+  it("signs a payload whose build took long: the time is that of the signing", () => {
+    const slow = index(5, prev.mods, { issuedAt: "2026-12-22T09:00:00Z", expiresAt: "2027-01-05T09:00:00Z" });
+    expect(() => ok(slow)).toThrow(/issuedAt/);
+    const signed = issuedNow(slow, now);
+    expect([signed.issuedAt, signed.expiresAt]).toEqual(["2026-12-22T12:00:00Z", "2027-01-05T12:00:00Z"]);
+    expect(() => ok(signed)).not.toThrow();
   });
 });

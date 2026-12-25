@@ -1,14 +1,15 @@
 # horizonmods6-index
 
 The signed index of HorizonMods releases: which versions moderators approved, the sha256 of every archive and file, and
-what was revoked. Launchers install, update and disable mods only from what this index says, and check its signature
-with keys built into the launcher (`hz-index` in horizonmods6-app). The gateway decides *which* versions are approved or
-revoked; these workflows decide *what the bytes are*, and only they hold the signing key.
+what was revoked. Launchers install, update and disable mods only from what this index says, and check that
+this repository's `sign-index.yml` workflow signed it; its identity is built into the launcher (`hz-index` in horizonmods6-app).
+The gateway decides *which* versions are approved or revoked; the workflows here decide *what the bytes are*, and only
+`sign-index.yml` can sign. There is no signing key (see "Key custody").
 
 | Workflow | Started by | Does |
 |---|---|---|
 | `check-release.yml` | the gateway, when a version is published | downloads the pack at its pinned commit, hashes it, runs the checks (`checkPack` v2, unlisted code, build output hashes, GitHub attestations, ClamAV), reports to `POST /internal/checks/:id` |
-| `sign-index.yml` | the gateway after an approval or revocation, and daily | **build** (no key): state from `GET /internal/index-state`, previous index from the `published` branch, new releases downloaded and re-checked, guards; **sign** (environment `index-signing`, the only job with the key); **publish**: commit to `published`, `POST /internal/index` |
+| `sign-index.yml` | the gateway after an approval or revocation, and daily | **state**: the approved releases (`GET /internal/index-state`) and the previous index, both from the gateway; **hash**: hashes the files of new releases; **build**: downloads and checks the new releases again, applies the guards; **sign** (environment `index-signing`): reads the state itself, checks the result and signs it without a key; **publish**: `POST /internal/index`; **mirror**: a copy on the `published` branch |
 | `ci.yml` | pull requests | tests and typecheck |
 
 Every call to the gateway carries a GitHub Actions OIDC token: the gateway accepts only this repository, its `main`
@@ -18,16 +19,31 @@ branch, and the one workflow allowed for each route. There is no shared secret.
 Any of these fails the run, and the previous index stays live:
 1. A signed archive never changes (hashes and locations come from the previous signed index, never from the gateway).
 2. Signed entries never disappear; a revocation, once signed, stays.
-3. No mass change: more than 5 new revocations or 20 new releases in one run needs a manual run with
+3. No mass change: more than 5 new revocations, 5 lifted ones, 5 changed 18+ marks or 20 new releases in one run needs a manual run with
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
-A new release whose download differs from what was reviewed, or whose checks now fail, is left out (a warning), not signed.
+   Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
+   what is waiting and what to do; until then nothing reaches players, not even other revocations.
+The sign job does not take the build job's word (`scripts/lib/successor.ts`). It reads the gateway's state itself and refuses a
+payload whose names, revocations, 18+ marks, withdrawals or files are not what the gateway reports, whether made up or left out; a signed
+revocation still stays until two admins overturned it. A decision made between the two jobs therefore stops that run. The gateway
+starts a run for every decision, so the next one carries it; if none follows, start `sign-index` by hand.
+
+It also refuses fields it does not know and anything a launcher could not read (`scripts/lib/shape.ts`), because launchers refuse the
+whole index over one malformed release. The hashes of a new release's files must be the ones a separate **hash** job got, which
+does nothing with the packs but hash them, with another zip reader (`scripts/hash-releases.ts`, `scripts/hash-zip.py`). Each of the
+two jobs downloads for at most 5 minutes in all; a release that does not fit waits for the next run, so revocations do not.
+The sign job sets `issuedAt` itself, so a slow build or a wait for the signing does not stop a run. It takes the hashes and the
+payload only with the sha256 the job that made them gave as its output, and publish and mirror take the signed index the same way.
+
+A new release whose download differs from what was reviewed, whose files are not the ones listed for review, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 
 ## Key custody
 **Keyless Sigstore.** The sign job requests a short-lived certificate for its own identity
 (`sign-index.yml` on `main`) and holds no secret; launchers pin that exact repository, workflow, branch, a GitHub-hosted
-runner and the trigger. The signature proves which workflow signed, not that anyone approved, so the branch protection
-above stays mandatory. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing".
+runner and the trigger. The signature proves which workflow signed, not that anyone approved, so the protection of
+`main` stays mandatory: every change needs a pull request, passing tests and the approval of a code owner
+(`.github/CODEOWNERS`) other than the one who pushed last. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing".
 `scripts/sign-index.ts` signs with sigstore-js; the envelope is `{ index, bundle }`. No `INDEX_SIGNING_KEY` secret is
 needed. `keys/index-public.json` and `test/dev-keys.json` only matter for development lists (ed25519).
 
