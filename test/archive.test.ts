@@ -106,13 +106,14 @@ describe("names the launcher would not install, or another program reads differe
     expect(code(["a".repeat(1024)])).toBeNull();
     expect(code(["a".repeat(1025)])).toBe("long_name");
     const deep = zipSync(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`${i}/${"a/".repeat(32_000)}f`, enc("x")]))), started = performance.now();
-    expect(nameProblem(deep)?.code).toBe("long_name");
+    expect(nameProblem(deep)).toMatchObject({ code: "long_name", path: `0/${"a/".repeat(39)}…` }); // enough to find the file
     expect(performance.now() - started).toBeLessThan(1000);
   });
   it("are refused when Windows takes two of them for one", () => {
     expect(code(["A.txt", "a.txt"])).toBe("same_name");
     expect(code(["Art/", "art/"])).toBe("same_name");
     expect(code(["x", "X/y"])).toBe("same_name");
+    expect(hashPack(zipSync({ art: enc("x"), "Art/ReadMe.txt": enc("x") })).nameProblem?.path).toBe("Art/ReadMe.txt"); // as the creator wrote it
     expect(code(["Art/x", "art/y", "art/"])).toBeNull(); // one folder, two files
   });
   it("are refused when the zip hides a second name for a file", () => {
@@ -128,7 +129,7 @@ describe("names the launcher would not install, or another program reads differe
     for (const sig of [0x04034b50, 0x02014b50]) {
       const b = zipSync({ "a.txt": enc("x") }), v = new DataView(b.buffer, b.byteOffset, b.length);
       for (let i = 0; i + 4 <= b.length; i++) if (v.getUint32(i, true) === sig) b[i + (sig === 0x04034b50 ? 6 : 8)]! |= 1;
-      expect(nameProblem(b)?.code).toBe("encrypted");
+      expect(nameProblem(b)).toMatchObject({ code: "encrypted", path: "a.txt" });
     }
   });
   it("are refused when the zip has something before it or in between", () => {

@@ -1,9 +1,10 @@
 # horizonmods6-index
 
 The signed index of HorizonMods releases: which versions moderators approved, the sha256 of every archive and file, and
-what was revoked. Launchers install, update and disable mods only from what this index says, and check its signature
-against the identity of that workflow, which is built into the launcher (`hz-index` in horizonmods6-app). The gateway decides *which* versions are approved or
-revoked; these workflows decide *what the bytes are*, and only `sign-index.yml` can sign. There is no signing key (see "Key custody").
+what was revoked. Launchers install, update and disable mods only from what this index says, and check that
+this repository's `sign-index.yml` workflow signed it; its identity is built into the launcher (`hz-index` in horizonmods6-app).
+The gateway decides *which* versions are approved or revoked; the workflows here decide *what the bytes are*, and only
+`sign-index.yml` can sign. There is no signing key (see "Key custody").
 
 | Workflow | Started by | Does |
 |---|---|---|
@@ -41,8 +42,9 @@ A new release whose download differs from what was reviewed, whose files are not
 ## Key custody
 **Keyless Sigstore.** The sign job requests a short-lived certificate for its own identity
 (`sign-index.yml` on `main`) and holds no secret; launchers pin that exact repository, workflow, branch, a GitHub-hosted
-runner and the trigger. The signature proves which workflow signed, not that anyone approved, so the branch protection
-above stays mandatory. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing".
+runner and the trigger. The signature proves which workflow signed, not that anyone approved, so the protection of
+`main` stays mandatory: every change needs a pull request, passing tests and the approval of a code owner
+(`.github/CODEOWNERS`) other than the one who pushed last. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing".
 `scripts/sign-index.ts` signs with sigstore-js; the envelope is `{ index, bundle }`. No `INDEX_SIGNING_KEY` secret is
 needed. `keys/index-public.json` and `test/dev-keys.json` only matter for development lists (ed25519).
 

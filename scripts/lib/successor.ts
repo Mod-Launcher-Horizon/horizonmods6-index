@@ -80,6 +80,7 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   const want = (prev?.seq ?? o.startAfter ?? 0) + 1;
   if (next.seq !== want) throw new GuardError(`seq ${Number(next.seq)} does not follow the previous index (${want - 1})`);
   const issued = Date.parse(next.issuedAt), expires = Date.parse(next.expiresAt);
+  // The sign job has just set both times (issuedNow), so there these two hold; they are for a caller that did not.
   if (!(Math.abs(issued - now) <= SKEW_MS)) throw new GuardError("issuedAt is not now");
   if (!(expires > issued && expires - issued <= LIFETIME_DAYS * 86_400_000)) throw new GuardError("expiresAt is outside the index lifetime");
   if (o.run && next.source.run !== o.run) throw new GuardError("the payload was not built by this run");
