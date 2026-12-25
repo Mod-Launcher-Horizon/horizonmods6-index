@@ -6,7 +6,7 @@
 // the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
 import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
-import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, iso, liftable } from "./build.js";
+import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, MassChangeError, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, iso, liftable } from "./build.js";
 import { REV_RE, archiveOf, payloadProblem, revocationOf, sameFiles } from "./shape.js";
 
 const SKEW_MS = 10 * 60_000;
@@ -77,14 +77,14 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   // Nothing of it was ever signed, but a revocation of the whole mod is an entry all the same.
   for (const m of state.values()) if (m.revoked && !mods.has(m.ident)) throw new GuardError(`${m.ident}: a revocation the gateway reports is left out`);
 
-  let revoked = 0, lifted = 0, marks = 0, added = 0;
-  const count = (c: ReturnType<typeof revocation>) => { if (c === "lifted") lifted++; else if (c) revoked++; };
+  const revoked: string[] = [], lifted: string[] = [], marks: string[] = [], added: string[] = [];
+  const count = (k: string, c: ReturnType<typeof revocation>) => { if (c === "lifted") lifted.push(k); else if (c) revoked.push(k); };
   for (const m of next.mods) {
     const old = signed.get(m.ident), s = state.get(m.ident);
     if (!s) throw new GuardError(`${m.ident}: the gateway does not report this mod`);
-    count(revocation(m.ident, old?.revoked ?? null, m.revoked, s));
+    count(m.ident, revocation(m.ident, old?.revoked ?? null, m.revoked, s));
     if ((m.adult ?? false) !== (s.adult === true)) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
-    if (old && !!old.adult !== !!m.adult) marks++;
+    if (old && !!old.adult !== !!m.adult) marks.push(m.ident);
     const reported = byName(s.releases.filter((r) => REV_RE.test(r.rev)), (r) => r.rev, `${m.ident}@`);
     for (const r of m.releases) {
       const k = `${m.ident}@${r.rev}`;
@@ -97,16 +97,15 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
         if (!now?.review || approved(now) !== approved(r)) throw new GuardError(`${k}: not what the gateway approved`);
         if (!sameFiles(r.files, now.files)) throw new GuardError(`${k}: its files are not the ones the gateway reports`);
         if (!hashedAlike(o.hashes, k, r.archive.sha256, r.files)) throw new GuardError(`${k}: its file hashes are not the ones the hash job got`);
-        added++;
+        added.push(k);
       }
-      count(revocation(k, was?.revoked ?? null, r.revoked, now));
+      count(k, revocation(k, was?.revoked ?? null, r.revoked, now));
       if ((r.withdrawn ?? false) !== !!now.withdrawn) throw new GuardError(`${k}: withdrawn is not what the gateway reports`);
     }
   }
   if (limits.allowMassChange) return;
-  if (revoked > limits.maxNewRevocations) throw new GuardError(`${revoked} new revocations in one run (limit ${limits.maxNewRevocations})`);
-  if (lifted > (limits.maxLifted ?? DEFAULT_LIMITS.maxLifted!)) throw new GuardError(`${lifted} revocations lifted in one run`);
-  const maxMarks = limits.maxMarkChanges ?? DEFAULT_LIMITS.maxMarkChanges!;
-  if (marks > maxMarks) throw new GuardError(`${marks} 18+ mark changes in one run (limit ${maxMarks})`);
-  if (added > limits.maxNewReleases) throw new GuardError(`${added} new releases in one run (limit ${limits.maxNewReleases})`);
+  if (revoked.length > limits.maxNewRevocations) throw new MassChangeError("new revocations", revoked, limits.maxNewRevocations);
+  if (lifted.length > limits.maxLifted) throw new MassChangeError("revocations lifted", lifted, limits.maxLifted);
+  if (marks.length > limits.maxMarkChanges) throw new MassChangeError("18+ mark changes", marks, limits.maxMarkChanges);
+  if (added.length > limits.maxNewReleases) throw new MassChangeError("new releases", added, limits.maxNewReleases);
 }

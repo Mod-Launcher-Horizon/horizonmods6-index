@@ -1,4 +1,4 @@
 # Every change needs an index maintainer's review: what the sign workflow runs is not only /scripts and /.github, but also
 # the shared submodule, tsconfig.json (module paths), the workspace and the tests' fixtures.
-# Replace the team with the org's index maintainers team before enabling "require review from code owners".
+# The rules of main require it ("require review from code owners").
 *                              @Mod-Launcher-Horizon/index-maintainers

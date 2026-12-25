@@ -1,7 +1,7 @@
 // Builds the next index payload from the gateway's state and the previous signed index, with the guards from
 // index-signing §4. Pure: downloads are passed in as a function, so the guards are tested without a network.
 import { type FileHash, type IndexMod, type IndexPayload, type Release, type Revoked, canonicalJson } from "./canon.js";
-import { archiveOf, isRunUrl, releaseProblem, revocationOf, sameFiles } from "./shape.js";
+import { REV_RE, archiveOf, isRunUrl, releaseProblem, revocationOf, sameFiles } from "./shape.js";
 
 /** A revocation the gateway lifted: one admin asked, a second admin approved. */
 export type Overturned = { at: string; askedBy: string; approvedBy: string } | null;
@@ -10,8 +10,8 @@ export type StateRelease = {
   review: Release["review"]; revoked: Revoked; withdrawn?: boolean; overturned?: Overturned;
 };
 export type State = { mods: { ident: string; revoked: Revoked; overturned?: Overturned; adult?: boolean; releases: StateRelease[] }[] };
-export type Fetched = { archive: { sha256: string; size: number }; files: FileHash[]; checksPassed: boolean; why?: string };
-export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted?: number; maxMarkChanges?: number; allowMassChange: boolean };
+export type Fetched = { archive: { sha256: string; size: number }; files: FileHash[]; checksPassed: boolean; why?: string; /** Why there is nothing to check: it could not be downloaded or opened. */ unread?: string };
+export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted: number; maxMarkChanges: number; allowMassChange: boolean };
 export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: false };
 export const LIFETIME_DAYS = 14;
 
@@ -32,8 +32,20 @@ export function guardReport(e: GuardError): { title: string; text: string } {
   };
 }
 
+/** What the run's page tells the maintainers when the sign job refused, or Sigstore did not sign. */
+export function signReport(e: GuardError): { title: string; text: string } {
+  if (e instanceof MassChangeError) return guardReport(e);
+  return {
+    title: "The index was not signed",
+    text: `\`\`\`text\n${e.message}\n\`\`\`\n\nThe previous index stays live. If somebody approved, revoked or changed something during this run, that may be why: the gateway started another run, which has it. Otherwise start sign-index by hand (Run workflow, not Re-run jobs, which is refused). If it stops with the same message again, find out why before anything else.`,
+  };
+}
+
 /** A mod or release name as it may be shown to a maintainer. The gateway chose it, and guard 3 is there for one somebody took over. */
-const shown = (x: string) => (/^[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}(@[0-9A-Za-z.+-]{1,64})?$/.test(x) ? x : `<invalid name, ${x.length} characters>`);
+export const shown = (x: string) => {
+  const at = x.indexOf("@"), ident = at < 0 ? x : x.slice(0, at);
+  return /^[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}$/.test(ident) && (at < 0 || REV_RE.test(x.slice(at + 1))) ? x : `<invalid name, ${x.length} characters>`;
+};
 const key = (ident: string, rev: string) => `${ident}@${rev}`;
 export const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
 /**
@@ -95,8 +107,9 @@ export async function buildIndex(opts: {
       if (s.revoked) continue; // revoked before it was ever signed: nothing to disable on any machine
       if (!s.review) { refused.push(`${shown(k)}: no approval recorded`); continue; }
       // Not downloaded at all then: it could not be signed, and revocations wait for every download.
-      if (opts.hashes && !Object.hasOwn(opts.hashes, k)) { refused.push(`${shown(k)}: the hash job could not read it, or had no time left for it`); continue; }
+      if (opts.hashes && !Object.hasOwn(opts.hashes, k)) { refused.push(`${shown(k)}: the hash job could not read it (that job's warnings say why)`); continue; }
       const got = await opts.fetch(s, m.ident);
+      if (got.unread) { refused.push(`${shown(k)}: could not be read (${got.unread})`); continue; }
       if (got.archive.sha256 !== s.archive.sha256 || got.archive.size !== s.archive.size) { refused.push(`${shown(k)}: downloaded archive differs from the one reviewed`); continue; }
       if (!got.checksPassed) { refused.push(`${shown(k)}: checks failed again${got.why ? ` (${got.why})` : ""}`); continue; }
       if (opts.hashes && !hashedAlike(opts.hashes, k, s.archive.sha256, got.files)) { refused.push(`${shown(k)}: the hash job read other files or hashes from it than this one`); continue; }
@@ -124,10 +137,8 @@ export async function buildIndex(opts: {
   if (missing.length) throw new GuardError(`entries missing from the gateway's state: ${missing.slice(0, 5).map(shown).join(", ")}${missing.length > 5 ? ", ..." : ""}`);
   // Guard 3: no mass change without a manual run.
   if (!limits.allowMassChange && revoked.length > limits.maxNewRevocations) throw new MassChangeError("new revocations", revoked, limits.maxNewRevocations);
-  const maxLifted = limits.maxLifted ?? DEFAULT_LIMITS.maxLifted!;
-  if (!limits.allowMassChange && lifted.length > maxLifted) throw new MassChangeError("revocations lifted", lifted, maxLifted);
-  const maxMarks = limits.maxMarkChanges ?? DEFAULT_LIMITS.maxMarkChanges!;
-  if (!limits.allowMassChange && marks.length > maxMarks) throw new MassChangeError("18+ mark changes", marks, maxMarks);
+  if (!limits.allowMassChange && lifted.length > limits.maxLifted) throw new MassChangeError("revocations lifted", lifted, limits.maxLifted);
+  if (!limits.allowMassChange && marks.length > limits.maxMarkChanges) throw new MassChangeError("18+ mark changes", marks, limits.maxMarkChanges);
   if (!limits.allowMassChange && added.length > limits.maxNewReleases) throw new MassChangeError("new releases", added, limits.maxNewReleases);
 
   mods.sort((a, b) => (a.ident < b.ident ? -1 : 1));

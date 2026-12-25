@@ -21,8 +21,9 @@ function isProgram(b: Uint8Array): boolean {
 
 export function runChecks(pack: Hashed, expect: { ident: string; rev: string }): CheckResult {
   const errors: Finding[] = [], flags: Finding[] = [], attest: CheckResult["attest"] = [];
-  if (pack.nameProblem) errors.push(pack.nameProblem);
-  for (const f of pack.files) if (!isSafeRelPath(f.path) && pack.nameProblem?.path !== f.path) errors.push({ code: "unsafe_path", message: "unsafe file name", path: f.path });
+  errors.push(...pack.nameProblems);
+  const named = new Set(pack.nameProblems.map((p) => p.path));
+  for (const f of pack.files) if (!isSafeRelPath(f.path) && !named.has(f.path)) errors.push({ code: "unsafe_path", message: "unsafe file name", path: f.path });
   const raw = pack.entries["pack.json"];
   if (!raw) return { errors: [...errors, { code: "no_manifest", message: "pack.json is missing" }], flags, attest };
   let json: unknown;
@@ -41,8 +42,8 @@ export function runChecks(pack: Hashed, expect: { ident: string; rev: string }):
   if (m.ident !== expect.ident || m.rev !== expect.rev) errors.push({ code: "ident_mismatch", message: `pack says ${m.ident}@${m.rev}, the release is ${expect.ident}@${expect.rev}` });
 
   // The launcher refuses the whole pack over one of these; the shared rules (checkPack) let a few rare ones through.
-  const named = [...m.place.flatMap((p) => [p.src, ...(p.dest === null ? [] : [p.dest.slice(DEST_ROOT.length)])]), ...m.entry.map((e) => e.file), ...(m.launch ? [m.launch.exe] : [])];
-  for (const path of new Set(named)) if (path && !launcherTakes(path)) errors.push({ code: "unsafe_path", message: "pack.json names a path the launcher cannot install", path });
+  const listed = [...m.place.flatMap((p) => [p.src, ...(p.dest === null ? [] : [p.dest.slice(DEST_ROOT.length)])]), ...m.entry.map((e) => e.file), ...(m.launch ? [m.launch.exe] : [])];
+  for (const path of new Set(listed)) if (path && !launcherTakes(path)) errors.push({ code: "unsafe_path", message: "pack.json names a path the launcher cannot install", path });
 
   const has = new Set(pack.files.map((f) => f.path));
   const code = new Set([...m.entry.map((e) => e.file), ...(m.launch ? [m.launch.exe] : [])]);

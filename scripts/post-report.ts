@@ -3,13 +3,14 @@
 // Usage: tsx scripts/post-report.ts <attestation: ok|failed|none|error> <clamav: clean|found|error>
 import { readFileSync } from "node:fs";
 import { gateway } from "./lib/gateway.js";
+import { fitReport } from "./lib/report.js";
 
 const [, , attestation = "error", clamav = "error"] = process.argv;
 const versionId = process.env.VERSION_ID!;
 // The run's nonce and the pack it checked: the gateway takes a report only from the run it started last, about that pack.
 const run = { nonce: process.env.NONCE || undefined, sha256: process.env.SHA256 };
 const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`;
-let report: { errors: unknown[]; flags: unknown[] } & Record<string, unknown>;
+let report: { errors: unknown[]; flags: unknown[]; files?: unknown[] } & Record<string, unknown>;
 try {
   report = JSON.parse(readFileSync("in/report.json", "utf8"));
 } catch {
@@ -23,7 +24,6 @@ if (attestation !== "ok" && attestation !== "none" && attestation !== "failed") 
 if (clamav === "found") report.errors.push({ code: "antivirus", message: "ClamAV detected something in the pack" });
 if (clamav === "error") report.flags.push({ code: "antivirus_unavailable", message: "the ClamAV scan did not run; scan by hand" });
 const status = report.errors.length ? "failed" : "passed";
-// The gateway keeps reports under 64 KiB; the file list is kept to what fits.
-const body = JSON.stringify({ status, runUrl, ...run, report: { ...report, files: (report.files as unknown[] | undefined)?.slice(0, 300) } });
+const body = JSON.stringify({ status, runUrl, ...run, report: fitReport(report) });
 await gateway(`/checks/${versionId}`, { method: "POST", headers: { "content-type": "application/json" }, body });
 console.log(`reported ${status}`);

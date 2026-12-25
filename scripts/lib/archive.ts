@@ -2,7 +2,7 @@
 import { unzipSync } from "fflate";
 import { createHash } from "node:crypto";
 import { byPath } from "./shape.js";
-import { type NameProblem, nameProblem } from "./zip-names.js";
+import { type NameProblem, nameProblems } from "./zip-names.js";
 
 export const MAX_PACK = 100 * 1024 * 1024;
 const DOWNLOAD_MS = 60_000;
@@ -28,9 +28,15 @@ export function rawUrl(at: string): string {
 export async function download(at: string, max = MAX_PACK, until?: AbortSignal): Promise<Uint8Array> {
   // The whole download: a host that sends a byte a minute must not hold up every revocation in the run.
   const one = AbortSignal.timeout(DOWNLOAD_MS);
-  const res = await fetch(rawUrl(at), { signal: until ? AbortSignal.any([one, until]) : one });
-  if (!res.ok) throw new Error(`download failed (${res.status}) for ${at}`);
-  return readCapped(res, max);
+  try {
+    const res = await fetch(rawUrl(at), { signal: until ? AbortSignal.any([one, until]) : one });
+    if (!res.ok) throw new Error(`download failed (${res.status}) for ${at}`);
+    return await readCapped(res, max);
+  } catch (e) {
+    if (until?.aborted) throw new Error("this run had no time left to download it; the next one tries again");
+    if (one.aborted) throw new Error(`the download was not done after ${DOWNLOAD_MS / 1000} seconds`);
+    throw e;
+  }
 }
 
 /** Reads a response body, stopping as soon as it passes `max` bytes instead of holding all of it first. */
@@ -52,7 +58,7 @@ export async function readCapped(res: Response, max: number): Promise<Uint8Array
   return bytes;
 }
 
-export type Hashed = { archive: { sha256: string; size: number }; files: { path: string; sha256: string; size: number }[]; entries: Record<string, Uint8Array>; nameProblem?: NameProblem | null };
+export type Hashed = { archive: { sha256: string; size: number }; files: { path: string; sha256: string; size: number }[]; entries: Record<string, Uint8Array>; nameProblems: NameProblem[] };
 
 /** The limits the gateway applies when a pack is uploaded (gateway src/intake.ts PACK_LIMITS): no accepted pack goes past them. */
 export const PACK_LIMITS = { entries: 10_000, unpackedBytes: 4 * 1024 ** 3, entryBytes: 2 * 1024 ** 3, ratio: 200, ratioFloor: 1024 * 1024 };
@@ -83,5 +89,5 @@ export function hashPack(bytes: Uint8Array, limits = PACK_LIMITS): Hashed {
   const files = Object.entries(entries)
     .map(([path, b]) => ({ path, sha256: sha256(b), size: b.byteLength }))
     .sort(byPath);
-  return { archive: { sha256: sha256(bytes), size: bytes.byteLength }, files, entries, nameProblem: nameProblem(bytes) };
+  return { archive: { sha256: sha256(bytes), size: bytes.byteLength }, files, entries, nameProblems: nameProblems(bytes) };
 }

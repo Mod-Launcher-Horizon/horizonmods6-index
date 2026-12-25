@@ -1,8 +1,16 @@
 # Started by the gateway after an approval or a revocation, and daily so expiresAt stays fresh.
-# Jobs: state (reads the gateway), hash (downloads the new packs and hashes their files) and build (downloads and checks
-# them, writes the payload); both handle untrusted packs and get no OIDC token, so they cannot sign or reach the gateway,
-# sign (index-signing environment; checks the payload against the previous index and the gateway's state, which it reads itself), publish (sends it to the gateway)
-# and mirror (commits it to the published branch). Nothing here restores a package cache another workflow could have written.
+# The jobs, one after the other:
+#   state    reads the previous index and the approved releases from the gateway.
+#   hash     downloads the new packs and hashes their files, nothing else.
+#   build    downloads and checks the new packs, and writes the payload.
+#   sign     (index-signing environment) reads the gateway's state again, checks the payload against it, the previous index
+#            and the hashes, and signs.
+#   publish  sends the signed index to the gateway.
+#   mirror   commits it to the published branch.
+# hash and build handle untrusted packs, so they get no OIDC token: they can neither sign nor reach the gateway.
+# Any job of a run can replace an artifact. So hash, build and sign give the sha256 of their file as a job output, which no
+# other job can change, and whoever takes the file checks it. The state file needs no such check: sign reads the state itself.
+# Nothing here restores a package cache another workflow could have written.
 # Signing is keyless: no secret exists anywhere. The sign job proves its identity (this workflow, on main) to Sigstore
 # through its GitHub OIDC token, and launchers pin exactly that identity. That proves which workflow signed, not that
 # anyone approved: branch protection on main (a second person's review, from the code owners) is what makes this workflow trustworthy.
@@ -96,6 +104,7 @@ jobs:
   sign:
     needs: [hash, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: index-signing
     permissions: { contents: read, id-token: write }
     outputs: { sha256: "${{ steps.sum.outputs.sha256 }}" }   # as in the hash job
@@ -136,6 +145,7 @@ jobs:
     # The gateway first: it is what launchers read, and the next run builds on what it holds.
     needs: sign
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: { contents: read, id-token: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,6 +165,7 @@ jobs:
     # A public copy on the published branch. The only job with a write token, and it installs and runs nothing.
     needs: [sign, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

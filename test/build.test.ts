@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload } from "../scripts/lib/canon.js";
-import { type Fetched, GuardError, MassChangeError, type State, type StateRelease, buildIndex, guardReport, newReleases } from "../scripts/lib/build.js";
+import { type Fetched, GuardError, MassChangeError, type State, type StateRelease, buildIndex, guardReport, newReleases, signReport } from "../scripts/lib/build.js";
 
 const h = (c: string) => c.repeat(64);
 const review = { approvedBy: "moda", approvedAt: "2026-12-17T09:00:00Z", checkRun: "https://github.com/o/i/actions/runs/1" };
@@ -11,7 +11,7 @@ const rel = (rev: string, sha = h("a"), over: Partial<StateRelease> = {}): State
 const fetchOk = async (r: StateRelease): Promise<Fetched> => ({ archive: { sha256: r.archive.sha256, size: r.archive.size }, files: [{ path: "pack.json", sha256: h("f"), size: 2 }], checksPassed: true });
 const now = new Date("2026-12-17T10:00:00Z");
 const build = (state: State, previous: IndexPayload | null = null, fetch = fetchOk, allowMassChange = false) =>
-  buildIndex({ previous, state, now, run: "7", repo: "o/i", fetch, limits: { maxNewRevocations: 5, maxNewReleases: 20, allowMassChange } });
+  buildIndex({ previous, state, now, run: "7", repo: "o/i", fetch, limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange } });
 
 describe("buildIndex", () => {
   it("adds approved releases with the hashes it computed itself, and expires in 14 days", async () => {
@@ -101,6 +101,25 @@ describe("buildIndex", () => {
     expect(text).toContain("- good/one");
     const r = await build({ mods: [{ ident: bad[0]!, revoked: null, releases: [rel("1.0.0", h("a"), { review: null })] }] });
     expect(r.refused).toEqual([`<invalid name, ${bad[0]!.length + 6} characters>: no approval recorded`]);
+  });
+
+  it("shows a long version name that may be signed", async () => {
+    const r = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel(`1.0.0-${"x".repeat(250)}`, h("a"), { review: null }), rel("1".repeat(257), h("a"), { review: null })] }] });
+    expect(r.refused).toEqual([`a/b@1.0.0-${"x".repeat(250)}: no approval recorded`, "<invalid name, 261 characters>: no approval recorded"]);
+  });
+
+  it("says that a pack could not be read, not that its checks failed", async () => {
+    const r = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] }, null, async (x) => ({ archive: x.archive, files: [], checksPassed: false, unread: "the download was not done after 60 seconds" }));
+    expect(r.refused).toEqual(["a/b@1.0.0: could not be read (the download was not done after 60 seconds)"]);
+  });
+
+  it("tells what to do when the sign job refuses", () => {
+    const { title, text } = signReport(new GuardError("a/b: the 18+ mark is not what the gateway reports"));
+    expect(title).toBe("The index was not signed");
+    expect(text).toContain("a/b: the 18+ mark is not what the gateway reports");
+    expect(text).toMatch(/start sign-index by hand/);
+    const mass = new MassChangeError("revocations lifted", ["a/b"], 0);
+    expect(signReport(mass)).toEqual(guardReport(mass));
   });
 
   it("guard 3: counts 18+ marks put on and taken off mods already signed", async () => {
