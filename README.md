@@ -2,13 +2,13 @@
 
 The signed index of HorizonMods releases: which versions moderators approved, the sha256 of every archive and file, and
 what was revoked. Launchers install, update and disable mods only from what this index says, and check its signature
-with keys built into the launcher (`hz-index` in horizonmods6-app). The gateway decides *which* versions are approved or
-revoked; these workflows decide *what the bytes are*, and only they hold the signing key.
+against the identity of that workflow, which is built into the launcher (`hz-index` in horizonmods6-app). The gateway decides *which* versions are approved or
+revoked; these workflows decide *what the bytes are*, and only `sign-index.yml` can sign. There is no signing key (see "Key custody").
 
 | Workflow | Started by | Does |
 |---|---|---|
 | `check-release.yml` | the gateway, when a version is published | downloads the pack at its pinned commit, hashes it, runs the checks (`checkPack` v2, unlisted code, build output hashes, GitHub attestations, ClamAV), reports to `POST /internal/checks/:id` |
-| `sign-index.yml` | the gateway after an approval or revocation, and daily | **build** (no key): state from `GET /internal/index-state`, previous index from the `published` branch, new releases downloaded and re-checked, guards; **hash** (no key): the files of new releases hashed a second time; **sign** (environment `index-signing`, the only job with the key); **publish**: commit to `published`, `POST /internal/index` |
+| `sign-index.yml` | the gateway after an approval or revocation, and daily | **state**: the approved releases (`GET /internal/index-state`) and the previous index, both from the gateway; **hash**: hashes the files of new releases; **build**: downloads and checks the new releases again, applies the guards; **sign** (environment `index-signing`): reads the state itself, checks the result and signs it without a key; **publish**: `POST /internal/index`; **mirror**: a copy on the `published` branch |
 | `ci.yml` | pull requests | tests and typecheck |
 
 Every call to the gateway carries a GitHub Actions OIDC token: the gateway accepts only this repository, its `main`
