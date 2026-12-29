@@ -1,6 +1,7 @@
 // rescan.yml, scan job: downloads every release the published index still offers or leaves installed, and scans it again
 // with today's ClamAV signatures and rules. Handles untrusted packs; no token.
 // Usage: tsx scripts/rescan.ts <index.json> <findings.json>
+import { unpack } from "./lib/unpack.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,10 +38,8 @@ for (const r of todo) {
   try {
     const bytes = await download(r.at);
     if (sha256(bytes) !== r.sha256) throw new Error("the file at the pinned commit is not the signed one");
-    const pack = join(dir, "pack.hzpack"), files = join(dir, "files");
-    writeFileSync(pack, bytes);
-    execFileSync("unzip", ["-q", pack, "-d", files]);
-    execFileSync("chmod", ["-R", "u+rwX", files]);
+    const files = join(dir, "files");
+    unpack(bytes, files);
     const run = spawnSync("bash", [join(here, "clamav.sh"), files], { encoding: "utf8", maxBuffer: 1 << 24 });
     const clam = run.status === 0 ? run.stdout.trim() : "error";
     // clamav.sh says on stderr which file and which signature

@@ -59,6 +59,12 @@ export function nameProblems(b: Uint8Array): NameProblem[] {
       continue;
     }
     if ((v.getUint16(at + 8, true) | v.getUint16(local + 6, true)) & 1) add("encrypted", "this file is locked with a password, so nobody can check it: pack it again without one", name);
+    // The method, check sum and sizes stand twice too. With bit 3 the first copy may be left at zero, never say something else.
+    const later = v.getUint16(local + 6, true) & 8;
+    const told = (l: number, c: number) => { const x = v.getUint32(local + l, true); return x === v.getUint32(at + c, true) || (!!later && x === 0); };
+    if (v.getUint16(local + 8, true) !== v.getUint16(at + 10, true) || !told(14, 16) || !told(18, 20) || !told(22, 24)) {
+      add("two_contents", "the zip says two different things about what is in this file, so programs may unpack it differently: pack it again with another zip program", name);
+    }
     if (!same(b.subarray(local + 30, localEnd), raw) || otherName(nameEnd, extraEnd, raw) || otherName(localEnd, localExtraEnd, raw)) {
       add("hidden_name", "the zip gives this file a second, different name: pack it again with another zip program", name);
     }
