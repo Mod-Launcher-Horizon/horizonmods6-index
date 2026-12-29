@@ -15,7 +15,10 @@ const [, , indexPath = "index.json", outPath = "findings.json"] = process.argv;
 const here = import.meta.dirname;
 const found: { ident: string; rev: string; by: "clamav" | "yara"; detail: string }[] = [];
 const unread: string[] = [];
-const todo = releasesToScan(JSON.parse(readFileSync(indexPath, "utf8")));
+const all = releasesToScan(JSON.parse(readFileSync(indexPath, "utf8")));
+// A different start each day: should a run ever be cut off, the same releases are not left out every time.
+const start = all.length > 0 ? Math.floor(Date.now() / 86_400_000) % all.length : 0;
+const todo = [...all.slice(start), ...all.slice(0, start)];
 // Written as it goes, so a run that is cut off still reports what it had found, and what it never reached.
 let done = 0;
 const save = () => writeFileSync(outPath, JSON.stringify({ found, unread: [...unread, ...todo.slice(done).map((r) => `${r.ident}@${r.rev}: not reached`)], scanned: done }));
