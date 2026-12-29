@@ -139,17 +139,22 @@ const GROUPS: { code: string; says: string; names: RegExp }[] = [
 ];
 const NET_NAMES = /^(socket|connect|getaddrinfo|gethostbyname|curl_easy_\w+|URLDownloadToFile[AW])$/;
 
+const PIECE = 1 << 24, OVERLAP = 1024;
+
 /** Web addresses written in the program, as plain or two-byte text. */
 function hosts(b: Uint8Array): string[] {
   const found = new Set<string>();
-  const latin = new TextDecoder("latin1").decode(b);
-  for (const text of [latin, latin.replace(/\0/g, "")]) {
-    for (const m of text.matchAll(/https?:\/\/([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g)) {
-      const host = m[1]!.toLowerCase();
-      if (host.length > 253) continue;
-      // addresses every Windows program carries in its manifest or signature
-      if (!/(^|\.)(microsoft\.com|w3\.org|openxmlformats\.org|digicert\.com|sectigo\.com|globalsign\.com|verisign\.com|usertrust\.com)$/.test(host)) found.add(host);
-      if (found.size >= 8) return [...found];
+  // In pieces: one string cannot hold a large program. The overlap keeps an address on a boundary whole.
+  for (let from = 0; from < b.length; from += PIECE) {
+    const latin = new TextDecoder("latin1").decode(b.subarray(from, from + PIECE + OVERLAP));
+    for (const text of [latin, latin.replace(/\0/g, "")]) {
+      for (const m of text.matchAll(/https?:\/\/([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g)) {
+        const host = m[1]!.toLowerCase();
+        if (host.length > 253) continue;
+        // addresses every Windows program carries in its manifest or signature
+        if (!/(^|\.)(microsoft\.com|w3\.org|openxmlformats\.org|digicert\.com|sectigo\.com|globalsign\.com|verisign\.com|usertrust\.com)$/.test(host)) found.add(host);
+        if (found.size >= 8) return [...found];
+      }
     }
   }
   return [...found];

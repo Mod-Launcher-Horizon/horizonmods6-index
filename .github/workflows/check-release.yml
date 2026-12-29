@@ -77,8 +77,10 @@ jobs:
           result=ok
           while IFS= read -r row; do
             file=$(jq -r .file <<< "$row"); repo=$(jq -r .repo <<< "$row" | sed -E 's#^https://github.com/##'); workflow=$(jq -r .workflow <<< "$row"); commit=$(jq -r .commit <<< "$row")
-            # checks.ts only lets plain names through; the signer workflow is a pattern for gh, so its dots are escaped.
-            gh attestation verify "outputs/$file" --repo "$repo" --signer-workflow "$(sed 's/[.]/\\./g' <<< "$repo/$workflow")" --source-digest "$commit" --deny-self-hosted-runners || result=failed
+            # checks.ts only lets plain names through. gh escapes the signer workflow itself: escaped here too, nothing ever matches.
+            # The certificate spells the repository as GitHub does, whatever the pack typed.
+            name=$(gh api "repos/$repo" --jq .full_name) && repo=$name
+            gh attestation verify "outputs/$file" --repo "$repo" --signer-workflow "$repo/$workflow" --source-digest "$commit" --deny-self-hosted-runners || result=failed
           done < <(jq -c '.[]' attest.json)
           echo "result=$result" >> "$GITHUB_OUTPUT"
       - name: ClamAV

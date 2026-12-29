@@ -8,6 +8,8 @@ trap 'rm -f "$err"' EXIT
 code=0
 yara --recursive --no-follow-symlinks --no-warnings "$(dirname "$0")/rules.yar" "$1" 2> "$err" || code=$?
 cat "$err" >&2
-[ "$code" = 0 ] && ! grep -qiE 'error|denied|could not' "$err"
+# written out: "set -e" does not act on a failure inside an && list
+[ "$code" = 0 ] || exit 1
+if grep -qiE 'error|denied|could not' "$err"; then exit 1; fi
 # a folder yara may not open is skipped without a word
 [ -z "$(find "$1" ! -readable -print -quit 2>&1)" ]

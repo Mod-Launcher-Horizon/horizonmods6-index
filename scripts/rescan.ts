@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { download } from "./lib/archive.js";
+import { type Envelope, verifyEnvelope } from "./lib/canon.js";
 import { sha256 } from "./lib/checks.js";
 import { escape } from "./lib/stop.js";
 import { releasesToScan } from "./lib/rescan.js";
@@ -15,7 +16,10 @@ const [, , indexPath = "index.json", outPath = "findings.json"] = process.argv;
 const here = import.meta.dirname;
 const found: { ident: string; rev: string; by: "clamav" | "yara"; detail: string }[] = [];
 const unread: string[] = [];
-const all = releasesToScan(JSON.parse(readFileSync(indexPath, "utf8")));
+// Only what sign-index signed: whoever could write the branch must not be able to drop releases from the scan.
+const published = JSON.parse(readFileSync(indexPath, "utf8")) as Envelope;
+if (!(await verifyEnvelope(published))) throw new Error("the index on the published branch does not verify: stop and investigate");
+const all = releasesToScan(published);
 // A different start each day: should a run ever be cut off, the same releases are not left out every time.
 const start = all.length > 0 ? Math.floor(Date.now() / 86_400_000) % all.length : 0;
 const todo = [...all.slice(start), ...all.slice(0, start)];

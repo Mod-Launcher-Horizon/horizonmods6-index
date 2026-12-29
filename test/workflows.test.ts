@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -25,6 +25,19 @@ describe("the workflows", () => {
     expect(scan(1, limit, virus)).toBe("found");
     expect(scan(1, "scan/Heuristics.Limits.Exceeded FOUND: Win.Test.EICAR_HDB-1 FOUND")).toBe("found");
     expect(scan(2)).toBe("error");
+  });
+
+  it("never read a failed YARA scan as nothing found", () => {
+    const dir = mkdtempSync(join(tmpdir(), "yara-"));
+    const run = (script: string) => {
+      writeFileSync(join(dir, "yara"), `#!/bin/sh\n${script}\n`);
+      chmodSync(join(dir, "yara"), 0o755);
+      return spawnSync("bash", ["scripts/yara.sh", "scripts/lib"], { env: { ...process.env, PATH: dir + delimiter + process.env.PATH } }).status;
+    };
+    expect(run("exit 0")).toBe(0);
+    expect(run("echo 'error: rules.yar(1): syntax error' >&2; exit 1")).not.toBe(0);
+    expect(run("exit 1")).not.toBe(0);
+    expect(run("echo 'error scanning x: could not open file' >&2; exit 0")).not.toBe(0);
   });
 
   it("unpack every artifact into a folder of its own, never over the checkout", () => {
@@ -93,6 +106,6 @@ describe("the workflow files", () => {
     for (const f of ["sign-index.yml", "check-release.yml", "rescan.yml", "ci.yml"]) expect(duplicateKeys(readFileSync(`.github/workflows/${f}`, "utf8")), f).toEqual([]);
   });
   it("tie an attestation to the pack's own source commit, on GitHub's runners", () => {
-    expect(readFileSync(".github/workflows/check-release.yml", "utf8")).toContain('--source-digest "$commit" --deny-self-hosted-runners');
+    expect(readFileSync(".github/workflows/check-release.yml", "utf8")).toContain('--signer-workflow "$repo/$workflow" --source-digest "$commit" --deny-self-hosted-runners');
   });
 });
