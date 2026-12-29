@@ -2,7 +2,8 @@
 // Writes report.json and attest.json (files whose GitHub attestation the next step verifies). Needs no secrets.
 import { writeFileSync } from "node:fs";
 import { download, hashPack, type Hashed } from "./lib/archive.js";
-import { runChecks, sha256 } from "./lib/checks.js";
+import { isProgram, runChecks, sha256 } from "./lib/checks.js";
+import { readProgram } from "./lib/programs.js";
 
 const env = (k: string) => {
   const v = process.env[k];
@@ -25,6 +26,17 @@ try {
 const result = pack.archive.sha256 === env("SHA256")
   ? runChecks(pack, { ident: env("IDENT"), rev: env("REV") })
   : { errors: [{ code: "archive_hash", message: "the pack at the pinned commit is not the one the gateway saw" }], flags: [], attest: [] };
+// What each program asks the system for, as notes for the reviewer.
+let network = false;
+try {
+  network = JSON.parse(new TextDecoder().decode(pack.entries["pack.json"])).features?.network === true;
+} catch {
+  // a bad pack.json is already an error above
+}
+for (const f of pack.files) {
+  const b = pack.entries[f.path];
+  if (b && isProgram(b) && result.flags.length < 150) result.flags.push(...readProgram(f.path, b, network));
+}
 writeFileSync("report.json", JSON.stringify({ at, archive: pack.archive, files: pack.files, errors: result.errors, flags: result.flags }, null, 1));
 writeFileSync("attest.json", JSON.stringify(result.attest));
 writeFileSync("pack.hzpack", bytes);

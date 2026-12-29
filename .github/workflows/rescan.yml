@@ -1,0 +1,46 @@
+# Daily: every published release is scanned again, with that day's ClamAV signatures and the current YARA rules.
+# Nothing is taken down here: a finding raises an alert for the moderators and fails the run.
+name: rescan
+on:
+  workflow_dispatch: {}
+  schedule: [{ cron: "43 4 * * *" }]
+permissions: { contents: read }
+concurrency: { group: rescan, cancel-in-progress: false }
+jobs:
+  scan:
+    # Downloads and unpacks untrusted packs, so it gets no OIDC token.
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { submodules: recursive, persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
+      - name: ClamAV with today's signatures, and YARA
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clamav yara > /dev/null && sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --quiet
+      - name: The signed index
+        run: git fetch origin published && git show origin/published:index.json > published.json
+      - run: pnpm tsx scripts/rescan.ts published.json findings.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: findings, path: findings.json }
+  report:
+    needs: scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { submodules: recursive, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: findings, path: in }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tsx scripts/post-rescan.ts in/findings.json
+        env: { GATEWAY: "${{ vars.GATEWAY }}" }

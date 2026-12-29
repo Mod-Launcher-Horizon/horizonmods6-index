@@ -28,7 +28,7 @@ describe("the workflows", () => {
   });
 
   it("unpack every artifact into a folder of its own, never over the checkout", () => {
-    for (const f of ["sign-index.yml", "check-release.yml"]) {
+    for (const f of ["sign-index.yml", "check-release.yml", "rescan.yml"]) {
       const uses = [...readFileSync(`.github/workflows/${f}`, "utf8").matchAll(/download-artifact@[^\n]*\n(?:\s+continue-on-error:[^\n]*\n)?\s+with: ([^\n]*)/g)];
       expect(uses.length, f).toBeGreaterThan(0);
       for (const [, w] of uses) expect(w, f).toMatch(/path: (in|signed)(\/[a-z]+)? /);
@@ -52,7 +52,7 @@ describe("the workflows", () => {
   });
 
   it("give every job a time limit: runs go one at a time, so a job that hangs would hold up every revocation", () => {
-    for (const f of ["sign-index.yml", "check-release.yml", "ci.yml"]) {
+    for (const f of ["sign-index.yml", "check-release.yml", "rescan.yml", "ci.yml"]) {
       const text = readFileSync(`.github/workflows/${f}`, "utf8");
       expect(text.match(/^    timeout-minutes: \d+$/gm)?.length, f).toBe(text.match(/^    runs-on: /gm)!.length);
     }

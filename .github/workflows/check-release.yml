@@ -43,6 +43,8 @@ jobs:
     outputs:
       attest: ${{ steps.attest.outputs.result }}
       clamav: ${{ steps.clamav.outputs.result }}
+      yara: ${{ steps.yara.outputs.result }}
+      yara: ${{ steps.yara.outputs.result }}
     env:
       VERSION_ID: ${{ inputs.version_id }}
       IDENT: ${{ inputs.ident }}
@@ -89,6 +91,13 @@ jobs:
           if [ ! -f pack.hzpack ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
           mkdir -p scan && (cd scan && unzip -q ../pack.hzpack) || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
           echo "result=$(bash scripts/clamav.sh scan)" >> "$GITHUB_OUTPUT"
+      - name: YARA
+        id: yara
+        if: always()
+        run: |
+          sudo apt-get install -y -qq yara > /dev/null || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ ! -d scan ] || [ ! -f report.json ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if bash scripts/yara.sh scan > yara.txt && pnpm tsx scripts/add-yara.ts yara.txt; then echo "result=ok" >> "$GITHUB_OUTPUT"; else echo "result=error" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: report, path: report.json, if-no-files-found: ignore }
@@ -106,6 +115,7 @@ jobs:
       SHA256: ${{ inputs.sha256 }}
       ATTEST: ${{ needs.scan.outputs.attest || 'error' }}
       CLAMAV: ${{ needs.scan.outputs.clamav || 'error' }}
+      YARA: ${{ needs.scan.outputs.yara || 'error' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -117,4 +127,4 @@ jobs:
         with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
       - name: Report to the gateway
-        run: pnpm tsx scripts/post-report.ts "$ATTEST" "$CLAMAV"
+        run: pnpm tsx scripts/post-report.ts "$ATTEST" "$CLAMAV" "$YARA"

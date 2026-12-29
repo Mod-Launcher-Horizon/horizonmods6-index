@@ -12,7 +12,7 @@ export type CheckResult = { errors: Finding[]; flags: Finding[]; attest: { file:
 const CODE_EXT = /\.(dll|asi|exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|so|sh|run|appimage|desktop|appx|msix)$|\.so(\.\d+)+$/i;
 
 /** A Windows or Linux program by its first bytes, whatever it is called. */
-function isProgram(b: Uint8Array): boolean {
+export function isProgram(b: Uint8Array): boolean {
   if (b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46) return true; // ELF
   if (b[0] !== 0x4d || b[1] !== 0x5a || b.length < 0x40) return false; // "MZ" alone can begin any data
   const pe = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0x3c, true);
