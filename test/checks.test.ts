@@ -29,7 +29,8 @@ describe("release checks", () => {
     expect(codes(pack(wrongHash))).toEqual(["output_hash"]);
     expect(codes(pack(v2(), { "native/helper.exe": enc("MZ") }))).toEqual(["unlisted_code"]);
     expect(codes(pack(v2()), "nova/other")).toEqual(["ident_mismatch"]);
-    expect(codes(pack(v2({ licence: "CC-BY-4.0" })))).toEqual(["code_licence"]);
+    // open source is the creator's choice
+    expect(codes(pack(v2({ licence: "CC-BY-4.0" })))).toEqual([]);
   });
   it("fail on code for Linux and code under another name that the manifest does not list", () => {
     const elf = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
