@@ -6,7 +6,7 @@ import type { Hashed } from "./archive.js";
 import { launcherTakes } from "./zip-names.js";
 
 export type Finding = { code: string; message: string; path?: string };
-export type CheckResult = { errors: Finding[]; flags: Finding[]; attest: { file: string; sha256: string; workflow: string; repo: string }[] };
+export type CheckResult = { errors: Finding[]; flags: Finding[]; attest: { file: string; sha256: string; workflow: string; repo: string; commit: string }[] };
 
 /** What Windows or Linux runs, installs or loads, by name; `libx.so.1` is a library too. The same list as in the gateway (policy.ts) and the launcher (core/index.rs). */
 const CODE_EXT = /\.(dll|asi|exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|so|sh|run|appimage|desktop|appx|msix)$|\.so(\.\d+)+$/i;
@@ -15,7 +15,7 @@ const CODE_EXT = /\.(dll|asi|exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf
 const BLOCKED = /\.(exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|sh|run|appimage|desktop|appx|msix|url|scf|library-ms|search-ms|searchconnector-ms|theme|settingcontent-ms|chm|msc|application|appref-ms)$|(^|\/)desktop\.ini$/i;
 
 /** A Windows or Linux program by its first bytes, whatever it is called. */
-function isProgram(b: Uint8Array): boolean {
+export function isProgram(b: Uint8Array): boolean {
   if (b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46) return true; // ELF
   if (b[0] !== 0x4d || b[1] !== 0x5a || b.length < 0x40) return false; // "MZ" alone can begin any data
   const pe = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0x3c, true);
@@ -79,7 +79,7 @@ export function runChecks(pack: Hashed, expect: { ident: string; rev: string }):
       // These go to `gh attestation verify` on the runner: only a plain GitHub repository and workflow file name.
       if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(m.source.repo) || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(build.workflow ?? "")) {
         errors.push({ code: "attestation_source", message: "a GitHub attestation needs source.repo as https://github.com/owner/repo and build.workflow as .github/workflows/<name>.yml", path: o.file });
-      } else attest.push({ file: o.file, sha256: o.sha256, workflow: build.workflow!, repo: m.source.repo });
+      } else attest.push({ file: o.file, sha256: o.sha256, workflow: build.workflow!, repo: m.source.repo, commit: m.source.commit });
     }
   }
   // Only GitHub attestations are verified here. Anything else (none, or "slsa", which nothing checks yet) is treated alike:

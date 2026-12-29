@@ -43,6 +43,7 @@ jobs:
     outputs:
       attest: ${{ steps.attest.outputs.result }}
       clamav: ${{ steps.clamav.outputs.result }}
+      yara: ${{ steps.yara.outputs.result }}
     env:
       VERSION_ID: ${{ inputs.version_id }}
       IDENT: ${{ inputs.ident }}
@@ -72,12 +73,14 @@ jobs:
           set +e
           if [ ! -f attest.json ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$(jq length attest.json)" = "0" ]; then echo "result=none" >> "$GITHUB_OUTPUT"; exit 0; fi
-          mkdir -p outputs && (cd outputs && unzip -q ../pack.hzpack) || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
+          mkdir -p outputs && (cd outputs && unzip -q ../pack.hzpack) && chmod -R u+rwX outputs || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
           result=ok
           while IFS= read -r row; do
-            file=$(jq -r .file <<< "$row"); repo=$(jq -r .repo <<< "$row" | sed -E 's#^https://github.com/##'); workflow=$(jq -r .workflow <<< "$row")
-            # checks.ts only lets plain names through; the signer workflow is a pattern for gh, so its dots are escaped.
-            gh attestation verify "outputs/$file" --repo "$repo" --signer-workflow "$(sed 's/[.]/\\./g' <<< "$repo/$workflow")" || result=failed
+            file=$(jq -r .file <<< "$row"); repo=$(jq -r .repo <<< "$row" | sed -E 's#^https://github.com/##'); workflow=$(jq -r .workflow <<< "$row"); commit=$(jq -r .commit <<< "$row")
+            # checks.ts only lets plain names through. gh escapes the signer workflow itself: escaped here too, nothing ever matches.
+            # The certificate spells the repository as GitHub does, whatever the pack typed.
+            name=$(gh api "repos/$repo" --jq .full_name) && repo=$name
+            gh attestation verify "outputs/$file" --repo "$repo" --signer-workflow "$repo/$workflow" --source-digest "$commit" --deny-self-hosted-runners || result=failed
           done < <(jq -c '.[]' attest.json)
           echo "result=$result" >> "$GITHUB_OUTPUT"
       - name: ClamAV
@@ -87,8 +90,15 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq clamav > /dev/null && sudo systemctl stop clamav-freshclam || true
           sudo freshclam --quiet || true
           if [ ! -f pack.hzpack ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
-          mkdir -p scan && (cd scan && unzip -q ../pack.hzpack) || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
+          mkdir -p scan && (cd scan && unzip -q ../pack.hzpack) && chmod -R u+rwX scan || { rm -rf scan; echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
           echo "result=$(bash scripts/clamav.sh scan)" >> "$GITHUB_OUTPUT"
+      - name: YARA
+        id: yara
+        if: always()
+        run: |
+          sudo apt-get install -y -qq yara > /dev/null || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ ! -d scan ] || [ ! -f report.json ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if bash scripts/yara.sh scan > yara.txt && pnpm tsx scripts/add-yara.ts yara.txt; then echo "result=ok" >> "$GITHUB_OUTPUT"; else echo "result=error" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: report, path: report.json, if-no-files-found: ignore }
@@ -106,6 +116,7 @@ jobs:
       SHA256: ${{ inputs.sha256 }}
       ATTEST: ${{ needs.scan.outputs.attest || 'error' }}
       CLAMAV: ${{ needs.scan.outputs.clamav || 'error' }}
+      YARA: ${{ needs.scan.outputs.yara || 'error' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
@@ -117,4 +128,4 @@ jobs:
         with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
       - name: Report to the gateway
-        run: pnpm tsx scripts/post-report.ts "$ATTEST" "$CLAMAV"
+        run: pnpm tsx scripts/post-report.ts "$ATTEST" "$CLAMAV" "$YARA"

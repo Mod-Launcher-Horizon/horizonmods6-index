@@ -20,7 +20,7 @@ describe("release checks", () => {
   it("pass a correct schema 2 pack and list the outputs whose attestation must be verified", () => {
     const r = runChecks(pack(v2()), { ident: "nova/dusk", rev: "1.0.0" });
     expect(r.errors).toEqual([]);
-    expect(r.attest).toEqual([{ file: "native/dusk.dll", sha256: sha256(dll), workflow: ".github/workflows/release.yml", repo: "https://github.com/nova/dusk" }]);
+    expect(r.attest).toEqual([{ file: "native/dusk.dll", sha256: sha256(dll), workflow: ".github/workflows/release.yml", repo: "https://github.com/nova/dusk", commit: "c".repeat(40) }]);
   });
   it("fail on an output hash mismatch, unlisted code, a wrong release, and manifest errors", () => {
     const codes = (p: ReturnType<typeof pack>, ident = "nova/dusk") => runChecks(p, { ident, rev: "1.0.0" }).errors.map((e) => e.code);
@@ -29,7 +29,8 @@ describe("release checks", () => {
     expect(codes(pack(wrongHash))).toEqual(["output_hash"]);
     expect(codes(pack(v2(), { "native/helper.exe": enc("MZ") }))).toEqual(["unlisted_code"]);
     expect(codes(pack(v2()), "nova/other")).toEqual(["ident_mismatch"]);
-    expect(codes(pack(v2({ licence: "CC-BY-4.0" })))).toEqual(["code_licence"]);
+    // open source is the creator's choice
+    expect(codes(pack(v2({ licence: "CC-BY-4.0" })))).toEqual([]);
   });
   it("fail on code for Linux and code under another name that the manifest does not list", () => {
     const elf = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);

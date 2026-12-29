@@ -22,3 +22,11 @@ describe("the report for the gateway (64 KiB, 200 errors, 200 flags)", () => {
     expect(r.flags).toHaveLength(1);
   });
 });
+
+describe("a report with a very long note", () => {
+  it("keeps every other note, with what was not scanned first", () => {
+    const r = fitReport({ errors: [], flags: [{ code: "static_urls", message: `web ${"a".repeat(100_000)}` }, { code: "closed_source", message: "c" }, { code: "yara_unavailable", message: "y" }] });
+    expect((r.flags as { code: string; message: string }[]).map((f) => f.code)).toEqual(["yara_unavailable", "closed_source", "static_urls"]);
+    expect((r.flags as { message: string }[])[2]!.message.length).toBeLessThanOrEqual(400);
+  });
+});
