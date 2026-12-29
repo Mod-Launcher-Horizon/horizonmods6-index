@@ -32,11 +32,12 @@ export const archiveOf = (a: Release["archive"]): Release["archive"] => ({ sha25
 
 /** What is wrong with a release, in words of our own: nothing of its content, which may be hostile. Null: nothing. */
 export function releaseProblem(r: Release): string | null {
-  if (!fields(r, ["rev", "channel", "builds", "archive", "files", "review", "revoked", "authorSig"], ["withdrawn"])) return "unknown or missing fields";
+  if (!fields(r, ["rev", "channel", "builds", "archive", "files", "review", "revoked", "authorSig"], ["withdrawn", "allFiles"])) return "unknown or missing fields";
   if (!isText(r.rev) || !REV_RE.test(r.rev)) return "an invalid name";
   if (!isText(r.channel) || !Array.isArray(r.builds) || !r.builds.every(isText)) return "an invalid channel or builds";
   if (!fields(r.archive, ["sha256", "size", "at"]) || !HEX64.test(String(r.archive.sha256)) || !isText(r.archive.sha256) || !isSize(r.archive.size) || !isText(r.archive.at)) return "an invalid archive";
-  if (!Array.isArray(r.files) || !r.files.length) return "no list of files";
+  if (!Array.isArray(r.files) || (!r.files.length && r.allFiles === undefined)) return "no list of files";
+  if (r.allFiles !== undefined && (!fields(r.allFiles, ["count", "sha256"]) || !isText(r.allFiles.sha256) || !HEX64.test(r.allFiles.sha256) || !isSize(r.allFiles.count) || r.allFiles.count < r.files.length)) return "an invalid hash over its files";
   for (const f of r.files) if (!fields(f, ["path", "sha256", "size"]) || !isText(f.path) || !f.path || !isText(f.sha256) || !HEX64.test(f.sha256) || !isSize(f.size)) return "an invalid file entry";
   if (r.files.some((f, i) => i > 0 && byPath(r.files[i - 1]!, f) >= 0)) return "files that are not in order, or repeat";
   if (r.review !== null && (!fields(r.review, ["approvedBy", "approvedAt", "checkRun"]) || !(r.review.approvedBy === null || isText(r.review.approvedBy)) || !isText(r.review.approvedAt) || !(r.review.checkRun === null || isRunUrl(r.review.checkRun)))) return "an invalid review";

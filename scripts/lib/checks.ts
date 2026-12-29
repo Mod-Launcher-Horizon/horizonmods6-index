@@ -9,7 +9,7 @@ export type Finding = { code: string; message: string; path?: string };
 export type CheckResult = { errors: Finding[]; flags: Finding[]; attest: { file: string; sha256: string; workflow: string; repo: string; commit: string }[] };
 
 /** What Windows or Linux runs, installs or loads, by name; `libx.so.1` is a library too. The same list as in the gateway (policy.ts) and the launcher (core/index.rs). */
-const CODE_EXT = /\.(dll|asi|exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|so|sh|run|appimage|desktop|appx|msix)$|\.so(\.\d+)+$/i;
+export const CODE_EXT = /\.(dll|asi|exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|so|sh|run|appimage|desktop|appx|msix)$|\.so(\.\d+)+$/i;
 
 /** What no pack may hold, listed or not: programs and scripts that run on their own, and files Windows reads by itself when their folder is opened. The same list as in the gateway (policy.ts). */
 const BLOCKED = /\.(exe|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|reg|jar|cpl|sys|py|pyw|sh|run|appimage|desktop|appx|msix|url|scf|library-ms|search-ms|searchconnector-ms|theme|settingcontent-ms|chm|msc|application|appref-ms)$|(^|\/)desktop\.ini$/i;
