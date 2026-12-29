@@ -20,7 +20,7 @@ describe("release checks", () => {
   it("pass a correct schema 2 pack and list the outputs whose attestation must be verified", () => {
     const r = runChecks(pack(v2()), { ident: "nova/dusk", rev: "1.0.0" });
     expect(r.errors).toEqual([]);
-    expect(r.attest).toEqual([{ file: "native/dusk.dll", sha256: sha256(dll), workflow: ".github/workflows/release.yml", repo: "https://github.com/nova/dusk" }]);
+    expect(r.attest).toEqual([{ file: "native/dusk.dll", sha256: sha256(dll), workflow: ".github/workflows/release.yml", repo: "https://github.com/nova/dusk", commit: "c".repeat(40) }]);
   });
   it("fail on an output hash mismatch, unlisted code, a wrong release, and manifest errors", () => {
     const codes = (p: ReturnType<typeof pack>, ident = "nova/dusk") => runChecks(p, { ident, rev: "1.0.0" }).errors.map((e) => e.code);

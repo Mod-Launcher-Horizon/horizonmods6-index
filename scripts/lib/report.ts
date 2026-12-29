@@ -8,7 +8,16 @@ const MAX_LIST = 200, MAX_FILES = 300;
 const cut = (list: unknown[], most: number) =>
   list.length <= most ? list : [...list.slice(0, most - 1), { code: "more", message: `and ${list.length - most + 1} more` }];
 
-export function fitReport<T extends Report>(report: T): T {
+const clip = (v: unknown, most: number) => (typeof v === "string" && v.length > most ? `${v.slice(0, most - 1)}…` : v);
+const short = (list: unknown[]) => list.map((e) => (e && typeof e === "object" ? { ...e, ...("message" in e ? { message: clip(e.message, 400) } : {}), ...("path" in e ? { path: clip(e.path, 300) } : {}) } : e));
+// What gets cut is cut from the end: what says a scan did not happen, then what a rule or the shared checks say, goes first.
+const rank = (e: unknown) => {
+  const code = String((e as { code?: unknown } | null)?.code ?? "");
+  return /_unavailable$/.test(code) ? 0 : code.startsWith("static_") ? 2 : 1;
+};
+
+export function fitReport<T extends Report>(input: T): T {
+  const report = { ...input, errors: short(input.errors), flags: short(input.flags).sort((a, b) => rank(a) - rank(b)) };
   let files = MAX_FILES, most = MAX_LIST;
   for (;;) {
     const r = { ...report, errors: cut(report.errors, most), flags: cut(report.flags, most), ...(report.files ? { files: report.files.slice(0, files) } : {}) };

@@ -63,3 +63,36 @@ describe("the workflows", () => {
     expect(DOWNLOADS_MS).toBe(5 * 60_000);
   });
 });
+
+/** Keys written twice in one mapping: GitHub refuses the whole workflow, and nothing here would say so. */
+function duplicateKeys(yaml: string): string[] {
+  const open: { indent: number; keys: Set<string> }[] = [], twice: string[] = [];
+  let block = -1; // the indent of the key that started a "|" block, whose lines are text
+  for (const [n, line] of yaml.split("\n").entries()) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    let indent = line.length - line.trimStart().length;
+    if (block >= 0 && indent > block) continue;
+    block = -1;
+    let text = line.trimStart();
+    const item = text.startsWith("- ");
+    if (item) (indent += 2), (text = text.slice(2));
+    while (open.length && (open.at(-1)!.indent > indent || (item && open.at(-1)!.indent === indent))) open.pop();
+    const key = /^([A-Za-z_][\w-]*):(\s|$)/.exec(text)?.[1];
+    if (!key) continue;
+    if (open.at(-1)?.indent !== indent) open.push({ indent, keys: new Set() });
+    if (open.at(-1)!.keys.has(key)) twice.push(`line ${n + 1}: ${key}`);
+    open.at(-1)!.keys.add(key);
+    if (/:\s*[|>][-+]?\s*$/.test(text)) block = indent;
+  }
+  return twice;
+}
+
+describe("the workflow files", () => {
+  it("name no key twice", () => {
+    expect(duplicateKeys("a:\n  b: 1\n  b: 2\n")).toEqual(["line 3: b"]);
+    for (const f of ["sign-index.yml", "check-release.yml", "rescan.yml", "ci.yml"]) expect(duplicateKeys(readFileSync(`.github/workflows/${f}`, "utf8")), f).toEqual([]);
+  });
+  it("tie an attestation to the pack's own source commit, on GitHub's runners", () => {
+    expect(readFileSync(".github/workflows/check-release.yml", "utf8")).toContain('--source-digest "$commit" --deny-self-hosted-runners');
+  });
+});

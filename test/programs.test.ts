@@ -28,7 +28,12 @@ const codes = (b: Uint8Array, network = false) => readProgram("files/x.dll", b, 
 
 describe("reading a program", () => {
   it("finds its imports", () => {
-    expect(peImports(pe("KERNEL32.dll", ["CreateProcessW", "Sleep"]))).toEqual({ libs: ["kernel32.dll"], names: ["CreateProcessW", "Sleep"], packed: false });
+    expect(peImports(pe("KERNEL32.dll", ["CreateProcessW", "Sleep"]))).toEqual({ libs: ["kernel32.dll"], names: ["CreateProcessW", "Sleep"], packed: false, cut: false });
+  });
+  it("reads a section where Windows would, whatever the header's offset", () => {
+    const b = pe("KERNEL32.dll", ["CreateProcessW"]);
+    new DataView(b.buffer).setUint32(0x58 + 240 + 20, 0x401, true);
+    expect(codes(b)).toEqual(["static_process"]);
   });
   it("notes the network only when the pack does not say so", () => {
     const b = pe("WINHTTP.dll", ["WinHttpOpen"]);

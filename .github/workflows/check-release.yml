@@ -44,7 +44,6 @@ jobs:
       attest: ${{ steps.attest.outputs.result }}
       clamav: ${{ steps.clamav.outputs.result }}
       yara: ${{ steps.yara.outputs.result }}
-      yara: ${{ steps.yara.outputs.result }}
     env:
       VERSION_ID: ${{ inputs.version_id }}
       IDENT: ${{ inputs.ident }}
@@ -74,12 +73,12 @@ jobs:
           set +e
           if [ ! -f attest.json ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$(jq length attest.json)" = "0" ]; then echo "result=none" >> "$GITHUB_OUTPUT"; exit 0; fi
-          mkdir -p outputs && (cd outputs && unzip -q ../pack.hzpack) || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
+          mkdir -p outputs && (cd outputs && unzip -q ../pack.hzpack) && chmod -R u+rwX outputs || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
           result=ok
           while IFS= read -r row; do
-            file=$(jq -r .file <<< "$row"); repo=$(jq -r .repo <<< "$row" | sed -E 's#^https://github.com/##'); workflow=$(jq -r .workflow <<< "$row")
+            file=$(jq -r .file <<< "$row"); repo=$(jq -r .repo <<< "$row" | sed -E 's#^https://github.com/##'); workflow=$(jq -r .workflow <<< "$row"); commit=$(jq -r .commit <<< "$row")
             # checks.ts only lets plain names through; the signer workflow is a pattern for gh, so its dots are escaped.
-            gh attestation verify "outputs/$file" --repo "$repo" --signer-workflow "$(sed 's/[.]/\\./g' <<< "$repo/$workflow")" || result=failed
+            gh attestation verify "outputs/$file" --repo "$repo" --signer-workflow "$(sed 's/[.]/\\./g' <<< "$repo/$workflow")" --source-digest "$commit" --deny-self-hosted-runners || result=failed
           done < <(jq -c '.[]' attest.json)
           echo "result=$result" >> "$GITHUB_OUTPUT"
       - name: ClamAV
@@ -89,7 +88,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq clamav > /dev/null && sudo systemctl stop clamav-freshclam || true
           sudo freshclam --quiet || true
           if [ ! -f pack.hzpack ]; then echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; fi
-          mkdir -p scan && (cd scan && unzip -q ../pack.hzpack) || { echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
+          mkdir -p scan && (cd scan && unzip -q ../pack.hzpack) && chmod -R u+rwX scan || { rm -rf scan; echo "result=error" >> "$GITHUB_OUTPUT"; exit 0; }
           echo "result=$(bash scripts/clamav.sh scan)" >> "$GITHUB_OUTPUT"
       - name: YARA
         id: yara

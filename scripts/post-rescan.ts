@@ -6,7 +6,8 @@ import { gateway } from "./lib/gateway.js";
 
 const [, , path = "in/findings.json"] = process.argv;
 const { found, unread } = JSON.parse(readFileSync(path, "utf8")) as { found: unknown[]; unread: unknown[] };
-if (found.length > 0) await gateway("/rescan", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ found: found.slice(0, 200) }) });
+// In small batches: the gateway does a few database and webhook calls for each.
+for (let i = 0; i < found.length; i += 20) await gateway("/rescan", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ found: found.slice(i, i + 20) }) });
 if (found.length > 0 || unread.length > 0) {
   console.log(`::error::${found.length} findings, ${unread.length} releases not scanned: see the scan job`);
   process.exit(1);

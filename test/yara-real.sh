@@ -9,4 +9,7 @@ python3 -I -c 'import sys; open(sys.argv[1], "wb").write("discord\\Local Storage
 [ -z "$(bash scripts/yara.sh "$t/plain")" ] || { echo "plain: unexpected match"; exit 1; }
 got=$(bash scripts/yara.sh "$t/bad" | cut -d' ' -f1 | sort | tr '\n' ' ')
 [ "$got" = "Data_Sent_To_Chat_Service Discord_Token_Files " ] || { echo "bad: got '$got'"; exit 1; }
+# a file the scanner may not read is a failed scan, never "nothing found"
+chmod 000 "$t/plain/readme.txt"
+if bash scripts/yara.sh "$t/plain" > /dev/null 2>&1; then echo "locked: read as scanned"; exit 1; fi
 echo ok

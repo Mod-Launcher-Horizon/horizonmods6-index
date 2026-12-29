@@ -10,7 +10,7 @@ jobs:
   scan:
     # Downloads and unpacks untrusted packs, so it gets no OIDC token.
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 330
     permissions: { contents: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,9 +27,11 @@ jobs:
         run: git fetch origin published && git show origin/published:index.json > published.json
       - run: pnpm tsx scripts/rescan.ts published.json findings.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with: { name: findings, path: findings.json }
   report:
     needs: scan
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { contents: read, id-token: write }

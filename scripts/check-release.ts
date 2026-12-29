@@ -35,7 +35,12 @@ try {
 }
 for (const f of pack.files) {
   const b = pack.entries[f.path];
-  if (b && isProgram(b) && result.flags.length < 150) result.flags.push(...readProgram(f.path, b, network));
+  if (!b || !isProgram(b)) continue;
+  if (result.flags.length >= 150) {
+    result.flags.push({ code: "static_unreadable", message: "too many notes: the remaining programs were not looked at", path: f.path });
+    break;
+  }
+  result.flags.push(...readProgram(f.path, b, network));
 }
 writeFileSync("report.json", JSON.stringify({ at, archive: pack.archive, files: pack.files, errors: result.errors, flags: result.flags }, null, 1));
 writeFileSync("attest.json", JSON.stringify(result.attest));
