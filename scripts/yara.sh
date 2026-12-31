@@ -3,10 +3,12 @@
 # is never read as "nothing found". yara itself still exits 0 when it could not read a file, so its complaints count too.
 # Usage: yara.sh <folder>
 set -euo pipefail
-err=$(mktemp)
-trap 'rm -f "$err"' EXIT
+err=$(mktemp) list=$(mktemp)
+trap 'rm -f "$err" "$list"' EXIT
 code=0
-yara --recursive --no-follow-symlinks --no-warnings "$(dirname "$0")/rules.yar" "$1" 2> "$err" || code=$?
+# Every file by name: when yara walks a folder itself, it leaves out paths of 1024 bytes and more without a word.
+find "$1" -type f > "$list"
+yara --scan-list --no-warnings "$(dirname "$0")/rules.yar" "$list" 2> "$err" || code=$?
 cat "$err" >&2
 # written out: "set -e" does not act on a failure inside an && list
 [ "$code" = 0 ] || exit 1
