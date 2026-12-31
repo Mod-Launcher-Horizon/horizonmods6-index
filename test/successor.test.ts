@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndexPayload, Release } from "../scripts/lib/canon.js";
-import { type Hashes, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
+import { DEFAULT_LIMITS, type Hashes, type State, type StateRelease, buildIndex } from "../scripts/lib/build.js";
 import { checkNotRolledBack, checkSuccessor as realCheck, issuedNow, withCurrentMarks } from "../scripts/lib/successor.js";
 
 const now = new Date("2026-12-22T12:00:00Z");
@@ -56,7 +56,7 @@ describe("the sign job's own check against the previous index", () => {
     const before = index(4, [{ ident: "oo/aa", revoked: null, releases: [rel("1.0.0")] }, { ident: "oo/bb", revoked: null, adult: true, releases: [rel("1.0.0")] }]);
     const built = index(5, [{ ident: "oo/aa", revoked: why, releases: [rel("1.0.0")] }, { ident: "oo/bb", revoked: null, adult: true, releases: [rel("1.0.0")] }]);
     const state: State = { mods: [{ ident: "oo/aa", revoked: why, releases: [rel("1.0.0")] }, { ident: "oo/bb", revoked: null, adult: false, releases: [rel("1.0.0", { withdrawn: true })] }] };
-    const next = withCurrentMarks(built, state);
+    const next = withCurrentMarks(before, built, state);
     expect(next.mods[1]).toEqual({ ident: "oo/bb", revoked: null, releases: [rel("1.0.0", { withdrawn: true })] });
     expect(next.mods[0]).toEqual(built.mods[0]);
     expect(() => checkSuccessor(before, next, { now, run: "7", state })).not.toThrow();
@@ -127,14 +127,19 @@ describe("the sign job's own check against the previous index", () => {
     expect(() => ok(next, { state: stateOf(next.mods, { archive: { sha256: "e".repeat(64), size: 10, at: "x" } }) })).toThrow(/not what the gateway approved/);
   });
 
-  it("takes an 18+ mark, on or off, only when the gateway reports it, and not many at once", () => {
+  it("takes an 18+ mark, on or off, only when the gateway reports it, and holds back many at once", () => {
     const many = (adult: boolean) => Array.from({ length: 6 }, (_, i) => ({ ident: `oo/m${i}`, revoked: null, ...(adult ? { adult: true as const } : {}), releases: [rel("1.0.0")] }));
     const state = (adult: boolean, others = adult): State => ({ mods: stateOf(many(false)).mods.map((m, i) => ({ ...m, adult: i ? others : adult })) });
     for (const on of [true, false]) {
       const next = many(!on).map((m, i) => (i ? m : many(on)[0]!));
       expect(() => checkSuccessor(index(4, many(!on)), index(5, next), { now, state: state(on, !on) })).not.toThrow();
       expect(() => checkSuccessor(index(4, many(!on)), index(5, next), { now, state: state(!on) })).toThrow(/oo\/m0: the 18\+ mark is not what the gateway reports/);
-      expect(() => checkSuccessor(index(4, many(!on)), index(5, many(on)), { now, state: state(on) })).toThrow(/6 18\+ mark changes/);
+      expect(() => checkSuccessor(index(4, many(!on)), index(5, many(on)), { now, state: state(on) })).toThrow(/18\+ mark is not what/);
+      const held = withCurrentMarks(index(4, many(!on)), index(5, many(on)), state(on));
+      expect(held.mods).toEqual(many(!on));
+      expect(() => checkSuccessor(index(4, many(!on)), held, { now, state: state(on) })).not.toThrow();
+      const limits = { ...DEFAULT_LIMITS, allowMassChange: true };
+      expect(() => checkSuccessor(index(4, many(!on)), withCurrentMarks(index(4, many(!on)), held, state(on), limits), { now, state: state(on), limits })).not.toThrow();
       expect(() => checkSuccessor(index(4, []), index(5, many(on)), { now, state: state(!on) })).toThrow(/18\+ mark/);
     }
   });

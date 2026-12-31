@@ -8,8 +8,8 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { sign } from "sigstore";
 import { canonicalJson, type Envelope, verifyEnvelope } from "./lib/canon.js";
-import { DEFAULT_LIMITS, GuardError, type Hashes, type State, signReport } from "./lib/build.js";
-import { stop } from "./lib/stop.js";
+import { DEFAULT_LIMITS, GuardError, type Hashes, type State, adultMarks, shown, signReport } from "./lib/build.js";
+import { escape, stop } from "./lib/stop.js";
 import { checkSuccessor, issuedNow, withCurrentMarks } from "./lib/successor.js";
 
 const [, , prevPath = "previous.json", statePath = "state.json", hashesPath = "hashes.json", inPath = "payload.json", outPath = "index.json"] = process.argv;
@@ -32,11 +32,14 @@ async function main() {
   let index;
   // The parser's own error quotes the file, which must not get into the log as it is.
   try { index = issuedNow(JSON.parse(payload)); } catch { throw new GuardError("the payload is not readable JSON"); }
-  index = withCurrentMarks(index, state);
+  const limits = { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" };
+  index = withCurrentMarks(previous?.index ?? null, index, state, limits);
+  const { held } = adultMarks(previous?.index ?? null, state, limits);
+  if (held.length) console.log(`::warning title=18+ marks are waiting::${escape(`${held.length} mods changed their 18+ mark at once (limit ${limits.maxMarkChanges}): the marks stay as they were signed until a maintainer starts sign-index by hand with allow_mass_change. Check these in the admin panel first: ${held.map(shown).join(", ")}`)}`);
   checkSuccessor(previous?.index ?? null, index, {
     state,
     startAfter: "startAfter" in prev ? prev.startAfter : undefined,
-    limits: { ...DEFAULT_LIMITS, allowMassChange: process.env.ALLOW_MASS_CHANGE === "true" },
+    limits,
     freshStart: process.env.FRESH_START === "true",
     hashes,
     run: process.env.GITHUB_RUN_ID,

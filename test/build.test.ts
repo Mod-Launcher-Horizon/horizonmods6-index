@@ -122,11 +122,16 @@ describe("buildIndex", () => {
     expect(signReport(mass)).toEqual(guardReport(mass));
   });
 
-  it("guard 3: counts 18+ marks put on and taken off mods already signed", async () => {
+  it("guard 3: holds back many 18+ marks changed at once, and signs the rest", async () => {
     const mods = (n: number, adult: (i: number) => boolean): State => ({ mods: Array.from({ length: n }, (_, i) => ({ ident: `aa/m${i}`, revoked: null, adult: adult(i), releases: [rel("1.0.0")] })) });
     const plain = (await build(mods(6, () => false))).payload, marked = (await build(mods(6, () => true))).payload; // new mods do not count
-    await expect(build(mods(6, () => true), plain)).rejects.toThrow(/6 18\+ mark changes/);
-    await expect(build(mods(6, () => false), marked)).rejects.toThrow(/6 18\+ mark changes/);
+    expect((await build(mods(6, () => true), plain)).payload.mods).toEqual(plain.mods);
+    expect((await build(mods(6, () => false), marked)).payload.mods).toEqual(marked.mods);
+    // a creator who marks all their mods must not hold up a revocation
+    const state = mods(7, (i) => i < 6), why = { at: "2026-12-17T09:30:00Z", reason: "malware" };
+    state.mods[6]!.revoked = why;
+    const next = await build(state, (await build(mods(7, () => false))).payload);
+    expect([next.revoked, next.payload.mods[6]!.revoked, next.payload.mods.some((m) => m.adult)]).toEqual([["aa/m6"], why, false]);
     expect((await build(mods(6, (i) => i > 0), plain)).payload.mods.filter((m) => m.adult)).toHaveLength(5);
     expect((await build(mods(6, () => true), plain, fetchOk, true)).payload.mods.filter((m) => m.adult)).toHaveLength(6);
   });
