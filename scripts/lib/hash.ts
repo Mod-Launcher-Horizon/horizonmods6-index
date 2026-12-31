@@ -11,13 +11,15 @@ import type { FileHash } from "./canon.js";
 import { byPath } from "./shape.js";
 
 const HASH_MS = 60_000;
+/** On Windows "python3" is only a pointer to the Store. The signing workflow runs on Linux; this is for running the tests at home. */
+const PYTHON = process.platform === "win32" ? "python" : "python3";
 const SCRIPT = fileURLToPath(new URL("../hash-zip.py", import.meta.url));
 
 /** The files of a pack as Python's zip reader sees them. */
 export function hashZip(file: string, limits = PACK_LIMITS): FileHash[] {
   const args = ["-I", SCRIPT, file, ...[limits.entries, limits.unpackedBytes, limits.entryBytes].map(String)];
   try {
-    const out = execFileSync("python3", args, { encoding: "utf8", timeout: HASH_MS, maxBuffer: 64 * 1024 * 1024, stdio: "pipe" });
+    const out = execFileSync(PYTHON, args, { encoding: "utf8", timeout: HASH_MS, maxBuffer: 64 * 1024 * 1024, stdio: "pipe" });
     return (JSON.parse(out) as FileHash[]).sort(byPath);
   } catch (e) {
     const { code, stderr } = e as { code?: string; stderr?: string };
