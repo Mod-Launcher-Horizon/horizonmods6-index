@@ -1,3 +1,5 @@
 # Signed test data: the exact bytes matter, never convert line endings.
 test/data/** -text
 test/golden-index.json -text
+# The tests read the workflows line by line, also in a checkout on Windows.
+*.yml text eol=lf
