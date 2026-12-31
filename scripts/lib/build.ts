@@ -63,6 +63,19 @@ export type Hashes = Record<string, { archive: string; files: FileHash[] }>;
 export const hashedAlike = (h: Hashes, k: string, archive: string, files: FileHash[]) =>
   Object.hasOwn(h, k) && h[k]!.archive === archive && canonicalJson(h[k]!.files) === canonicalJson(files);
 
+/**
+ * Which mods the next index marks 18+: those the gateway does. With too many changes at once (guard 3), all of them wait for a
+ * maintainer's run and the signed marks stay. Unlike the rest of that guard they stop nothing else: a creator may mark any number
+ * of their own mods, and no revocation may have to wait for that.
+ */
+export function adultMarks(previous: IndexPayload | null, state: State, limits: Limits): { adult: Set<string>; held: string[] } {
+  const adult = new Set(state.mods.filter((m) => m.adult === true).map((m) => m.ident)), known = new Set(state.mods.map((m) => m.ident));
+  const changed = (previous?.mods ?? []).filter((m) => known.has(m.ident) && adult.has(m.ident) !== !!m.adult);
+  if (limits.allowMassChange || changed.length <= limits.maxMarkChanges) return { adult, held: [] };
+  for (const m of changed) if (m.adult) adult.add(m.ident); else adult.delete(m.ident);
+  return { adult, held: changed.map((m) => m.ident) };
+}
+
 /** The approved releases that no signed index holds yet. */
 export function newReleases(previous: IndexPayload | null, state: State): { key: string; release: StateRelease }[] {
   const signed = new Set((previous?.mods ?? []).flatMap((m) => m.releases.map((r) => key(m.ident, r.rev))));
@@ -76,14 +89,13 @@ export async function buildIndex(opts: {
   const limits = opts.limits ?? DEFAULT_LIMITS;
   const prev = new Map<string, Release>();
   const prevModRevoked = new Map<string, Revoked>();
-  const prevAdult = new Map<string, boolean>();
+  const { adult } = adultMarks(opts.previous, opts.state, limits);
   for (const m of opts.previous?.mods ?? []) {
     prevModRevoked.set(m.ident, m.revoked);
-    prevAdult.set(m.ident, !!m.adult);
     for (const r of m.releases) prev.set(key(m.ident, r.rev), r);
   }
   const seen = new Set<string>();
-  const added: string[] = [], revoked: string[] = [], lifted: string[] = [], refused: string[] = [], marks: string[] = [];
+  const added: string[] = [], revoked: string[] = [], lifted: string[] = [], refused: string[] = [];
   const mods: IndexMod[] = [];
 
   for (const m of opts.state.mods) {
@@ -127,9 +139,8 @@ export async function buildIndex(opts: {
     const before = prevModRevoked.get(m.ident) ?? null;
     const liftMod = !!before && liftable(m.revoked, m.overturned, before);
     if (liftMod) lifted.push(m.ident);
-    if (prevAdult.has(m.ident) && prevAdult.get(m.ident) !== (m.adult === true)) marks.push(m.ident);
     // A mod once signed stays listed, or the next index is refused as one that lost an entry.
-    if (releases.length || m.revoked || prevModRevoked.has(m.ident)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? revocationOf(m.revoked), ...(m.adult === true ? { adult: true as const } : {}), releases });
+    if (releases.length || m.revoked || prevModRevoked.has(m.ident)) mods.push({ ident: m.ident, revoked: liftMod ? null : before ?? revocationOf(m.revoked), ...(adult.has(m.ident) ? { adult: true as const } : {}), releases });
   }
 
   // Guard 2: entries never disappear (revoked ones included).
@@ -138,7 +149,6 @@ export async function buildIndex(opts: {
   // Guard 3: no mass change without a manual run.
   if (!limits.allowMassChange && revoked.length > limits.maxNewRevocations) throw new MassChangeError("new revocations", revoked, limits.maxNewRevocations);
   if (!limits.allowMassChange && lifted.length > limits.maxLifted) throw new MassChangeError("revocations lifted", lifted, limits.maxLifted);
-  if (!limits.allowMassChange && marks.length > limits.maxMarkChanges) throw new MassChangeError("18+ mark changes", marks, limits.maxMarkChanges);
   if (!limits.allowMassChange && added.length > limits.maxNewReleases) throw new MassChangeError("new releases", added, limits.maxNewReleases);
 
   mods.sort((a, b) => (a.ident < b.ident ? -1 : 1));

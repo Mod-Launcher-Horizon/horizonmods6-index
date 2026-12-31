@@ -20,10 +20,12 @@ branch, and the one workflow allowed for each route. There is no shared secret.
 Any of these fails the run, and the previous index stays live:
 1. A signed archive never changes (hashes and locations come from the previous signed index, never from the gateway).
 2. Signed entries never disappear; a revocation, once signed, stays until two admins overturn it.
-3. No mass change: more than 5 new revocations, 5 lifted ones, 5 changed 18+ marks or 20 new releases in one run needs a manual run with
+3. No mass change: more than 5 new revocations, 5 lifted ones or 20 new releases in one run needs a manual run with
    `allow_mass_change`, honoured only when the person who started it is listed in the `INDEX_MAINTAINERS` variable.
    Revoking a creator counts once for each of their mods, so one with more than 5 mods stops here too. The run's page lists
    what is waiting and what to do; until then nothing reaches players, not even other revocations.
+   More than 5 changed 18+ marks need the same manual run, but stop nothing else: creators set that mark themselves, so the
+   marks stay as they were signed (a warning lists them) and everything else is signed.
 The sign job does not take the build job's word (`scripts/lib/successor.ts`). It reads the gateway's state itself and refuses a
 payload whose names, revocations or files are not what the gateway reports, whether made up or left out; a signed
 revocation still stays until two admins overturned it. Withdrawals and 18+ marks are signed as they are at that moment, so a creator

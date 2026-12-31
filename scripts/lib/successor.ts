@@ -2,11 +2,11 @@
 // its word: against the previous signed index it checks the rules that keep launchers safe (seq goes up by one, signed
 // entries never change, repeat or disappear, a sane validity window, no mass change), and against the gateway's state, which the
 // sign job reads itself, that a new release is what was approved (its files too, whose hashes come from the hash job), that two admins agreed to every revocation it lifts, and that
-// every revocation, 18+ mark and withdrawal is what the gateway reports: none made up and none left out. A revocation decided
+// every revocation, 18+ mark and withdrawal is what the gateway reports: none made up and none left out (many marks changed at once wait, adultMarks). A revocation decided
 // between the two jobs stops the run too; the gateway starts a new run for each decision, and that one has it.
 import { IDENT_RE } from "@horizon/contracts";
 import { canonicalJson, type IndexPayload, type Release, type Revoked } from "./canon.js";
-import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, MassChangeError, type Hashes, type Limits, type Overturned, type State, type StateRelease, hashedAlike, iso, liftable } from "./build.js";
+import { DEFAULT_LIMITS, GuardError, LIFETIME_DAYS, MassChangeError, type Hashes, type Limits, type Overturned, type State, type StateRelease, adultMarks, hashedAlike, iso, liftable } from "./build.js";
 import { REV_RE, archiveOf, payloadProblem, revocationOf, sameFiles } from "./shape.js";
 
 const SKEW_MS = 10 * 60_000;
@@ -52,15 +52,16 @@ export function checkNotRolledBack(held: IndexPayload, published: IndexPayload):
  * Withdrawals and 18+ marks as they are now, not as the build job saw them. A creator can change them at any moment, and a run
  * refused for that would hold up everybody's revocations.
  */
-export function withCurrentMarks(next: IndexPayload, state: State): IndexPayload {
+export function withCurrentMarks(prev: IndexPayload | null, next: IndexPayload, state: State, limits: Limits = DEFAULT_LIMITS): IndexPayload {
   // The payload is not checked yet at this point.
   const problem = payloadProblem(next);
   if (problem) throw new GuardError(problem);
+  const marks = adultMarks(prev, state, limits).adult;
   return { ...next, mods: next.mods.map((m) => {
     const s = state.mods.find((x) => x.ident === m.ident);
     if (!s) return m;
     const { adult: _, ...rest } = m;
-    return { ...rest, ...(s.adult === true ? { adult: true as const } : {}), releases: m.releases.map((r) => ({ ...r, withdrawn: !!s.releases.find((x) => x.rev === r.rev)?.withdrawn })) };
+    return { ...rest, ...(marks.has(m.ident) ? { adult: true as const } : {}), releases: m.releases.map((r) => ({ ...r, withdrawn: !!s.releases.find((x) => x.rev === r.rev)?.withdrawn })) };
   }) };
 }
 
@@ -98,14 +99,14 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   // Nothing of it was ever signed, but a revocation of the whole mod is an entry all the same.
   for (const m of state.values()) if (m.revoked && !mods.has(m.ident)) throw new GuardError(`${m.ident}: a revocation the gateway reports is left out`);
 
-  const revoked: string[] = [], lifted: string[] = [], marks: string[] = [], added: string[] = [];
+  const revoked: string[] = [], lifted: string[] = [], added: string[] = [];
+  const marks = adultMarks(prev, o.state, limits).adult;
   const count = (k: string, c: ReturnType<typeof revocation>) => { if (c === "lifted") lifted.push(k); else if (c) revoked.push(k); };
   for (const m of next.mods) {
     const old = signed.get(m.ident), s = state.get(m.ident);
     if (!s) throw new GuardError(`${m.ident}: the gateway does not report this mod`);
     count(m.ident, revocation(m.ident, old?.revoked ?? null, m.revoked, s));
-    if ((m.adult ?? false) !== (s.adult === true)) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
-    if (old && !!old.adult !== !!m.adult) marks.push(m.ident);
+    if (!!m.adult !== marks.has(m.ident)) throw new GuardError(`${m.ident}: the 18+ mark is not what the gateway reports`);
     const reported = byName(s.releases.filter((r) => REV_RE.test(r.rev)), (r) => r.rev, `${m.ident}@`);
     for (const r of m.releases) {
       const k = `${m.ident}@${r.rev}`;
@@ -127,6 +128,5 @@ export function checkSuccessor(prev: IndexPayload | null, next: IndexPayload, o:
   if (limits.allowMassChange) return;
   if (revoked.length > limits.maxNewRevocations) throw new MassChangeError("new revocations", revoked, limits.maxNewRevocations);
   if (lifted.length > limits.maxLifted) throw new MassChangeError("revocations lifted", lifted, limits.maxLifted);
-  if (marks.length > limits.maxMarkChanges) throw new MassChangeError("18+ mark changes", marks, limits.maxMarkChanges);
   if (added.length > limits.maxNewReleases) throw new MassChangeError("new releases", added, limits.maxNewReleases);
 }
