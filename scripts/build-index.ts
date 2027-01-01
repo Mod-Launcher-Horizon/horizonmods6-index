@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { DOWNLOADS_MS, MAX_PACK, download, hashPack } from "./lib/archive.js";
 import { type Envelope, verifyEnvelope } from "./lib/canon.js";
-import { DEFAULT_LIMITS, type Hashes, buildIndex, guardReport, type State } from "./lib/build.js";
+import { DEFAULT_LIMITS, MAX_INDEX_BYTES, type Hashes, buildIndex, guardReport, type State } from "./lib/build.js";
 import { runChecks } from "./lib/checks.js";
 import { gateway } from "./lib/gateway.js";
 import { escape, stop } from "./lib/stop.js";
@@ -32,7 +32,9 @@ const { payload, added, revoked, lifted, refused } = await buildIndex({
     return { archive: pack.archive, files: pack.files, checksPassed: c.errors.length === 0, why: c.errors.map((e) => e.code).join(", ") };
   },
 }).catch((e: unknown) => stop(e, guardReport));
-writeFileSync(outPath, JSON.stringify(payload));
+const out = JSON.stringify(payload), share = Math.round((Buffer.byteLength(out) / MAX_INDEX_BYTES) * 100);
+writeFileSync(outPath, out);
+if (share >= 75) console.log(`::warning title=The index is ${share} percent full::Once it is full, new releases are left out (revocations still go in). Every launcher downloads all of it.`);
 console.log(`seq ${payload.seq}: ${added.length} added, ${revoked.length} revoked, ${lifted.length} revocations lifted`);
 for (const l of lifted) console.log(`::notice::revocation lifted (overturned by two admins): ${l}`);
 for (const r of refused) console.log(`::warning::not signed: ${escape(r)}`);

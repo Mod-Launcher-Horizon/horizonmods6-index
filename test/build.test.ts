@@ -14,6 +14,22 @@ const build = (state: State, previous: IndexPayload | null = null, fetch = fetch
   buildIndex({ previous, state, now, run: "7", repo: "o/i", fetch, limits: { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange } });
 
 describe("buildIndex", () => {
+  it("leaves out what does not fit, and still takes what does and every revocation", async () => {
+    const big = Array.from({ length: 200 }, (_, i) => ({ path: `data/${String(i).padStart(4, "0")}.dds`, sha256: h("f"), size: 2 }));
+    const files = big.map(({ path, size }) => ({ path, size }));
+    const fetch = async (r: StateRelease): Promise<Fetched> => (r.files.length > 1 ? { ...(await fetchOk(r)), files: big } : fetchOk(r));
+    const mod = (ident: string, ...releases: StateRelease[]) => ({ ident, revoked: null, releases });
+    const first = await build({ mods: [mod("a/b", rel("1.0.0"))] });
+    const why = { at: "2026-12-18T00:00:00Z", reason: "malware" };
+    const state: State = { mods: [mod("a/b", rel("1.0.0", h("a"), { revoked: why })), mod("a/c", rel("1.0.0", h("b"), { files })), mod("a/d", rel("1.0.0", h("d")))] };
+    const next = await buildIndex({ previous: first.payload, state, now, run: "7", repo: "o/i", fetch, maxBytes: 5_000 });
+    expect(next.added).toEqual(["a/d@1.0.0"]);
+    expect(next.revoked).toEqual(["a/b@1.0.0"]);
+    expect(next.refused).toEqual([expect.stringMatching(/^a\/c@1\.0\.0: no room left in the index/)]);
+    expect(Buffer.byteLength(JSON.stringify(next.payload))).toBeLessThan(5_000);
+    expect(next.payload.mods.map((m) => m.ident)).toEqual(["a/b", "a/d"]);
+  });
+
   it("adds approved releases with the hashes it computed itself, and expires in 14 days", async () => {
     const { payload, added } = await build({ mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0")] }] });
     expect(added).toEqual(["a/b@1.0.0"]);

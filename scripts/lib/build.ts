@@ -14,6 +14,9 @@ export type Fetched = { archive: { sha256: string; size: number }; files: FileHa
 export type Limits = { maxNewRevocations: number; maxNewReleases: number; maxLifted: number; maxMarkChanges: number; allowMassChange: boolean };
 export const DEFAULT_LIMITS: Limits = { maxNewRevocations: 5, maxNewReleases: 20, maxLifted: 5, maxMarkChanges: 5, allowMassChange: false };
 export const LIFETIME_DAYS = 14;
+/** The gateway stores an index of at most 20 MiB (routes/internal.ts INDEX_LIMIT). The last of it is kept free for the signature and for revocations. */
+export const MAX_INDEX_BYTES = 19 * 1024 * 1024;
+const bytesOf = (x: unknown) => Buffer.byteLength(JSON.stringify(x));
 
 export class GuardError extends Error {}
 /** Guard 3: too much changed in one run. Nothing is wrong with the data as such: a maintainer looks at the list and may let it through. */
@@ -71,7 +74,7 @@ export function newReleases(previous: IndexPayload | null, state: State): { key:
 
 export async function buildIndex(opts: {
   previous: IndexPayload | null; startAfter?: number; state: State; now: Date; run: string; repo: string;
-  fetch: (r: StateRelease, ident: string) => Promise<Fetched>; limits?: Limits; hashes?: Hashes;
+  fetch: (r: StateRelease, ident: string) => Promise<Fetched>; limits?: Limits; hashes?: Hashes; maxBytes?: number;
 }): Promise<{ payload: IndexPayload; added: string[]; revoked: string[]; lifted: string[]; refused: string[] }> {
   const limits = opts.limits ?? DEFAULT_LIMITS;
   const prev = new Map<string, Release>();
@@ -85,6 +88,8 @@ export async function buildIndex(opts: {
   const seen = new Set<string>();
   const added: string[] = [], revoked: string[] = [], lifted: string[] = [], refused: string[] = [], marks: string[] = [];
   const mods: IndexMod[] = [];
+  const maxBytes = opts.maxBytes ?? MAX_INDEX_BYTES;
+  let size = bytesOf(opts.previous?.mods ?? []);
 
   for (const m of opts.state.mods) {
     // A mod-level revocation counts as one (an emergency revocation of a mod must go through at once).
@@ -121,6 +126,10 @@ export async function buildIndex(opts: {
       };
       const problem = releaseProblem(release);
       if (problem) { refused.push(`${shown(k)}: it has ${problem}`); continue; }
+      // An index the gateway can't store would hold up every later one, and with them the revocations.
+      const more = bytesOf(release) + 200; // the name of a new mod, and what stands between two entries
+      if (size + more > maxBytes) { refused.push(`${shown(k)}: no room left in the index (it may hold ${maxBytes} bytes, this release takes ${more})`); continue; }
+      size += more;
       releases.push(release);
       added.push(k);
     }
