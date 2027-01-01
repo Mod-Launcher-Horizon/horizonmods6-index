@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { type Envelope, type IndexPayload, verifyEnvelope } from "./lib/canon.js";
 import { signReport } from "./lib/build.js";
-import { gateway } from "./lib/gateway.js";
+import { askAgain, gatewayJson, notOk } from "./lib/gateway.js";
 import { stop } from "./lib/stop.js";
 import { caughtUp, checkNotRolledBack } from "./lib/successor.js";
 
@@ -26,10 +26,16 @@ async function publishedIndex(): Promise<IndexPayload | null> {
 }
 /** What the gateway serves now, or the status it answered with instead. */
 async function served(): Promise<{ text: string; index: IndexPayload } | number> {
-  const res = await fetch(`${base}/v1/index`, { headers: { "cache-control": "no-cache" } });
-  if (!res.ok) return res.status;
-  const text = await res.text();
-  const held = JSON.parse(text) as Envelope;
+  const answer = await askAgain(async (init) => {
+    const res = await fetch(`${base}/v1/index`, { ...init, headers: { "cache-control": "no-cache" } });
+    const text = await res.text();
+    if (res.ok) return { text, held: JSON.parse(text) as Envelope };
+    const none = res.status === 503 && text.includes("index_off"); // it holds no index, which is an answer
+    if (!none && (res.status === 429 || res.status >= 500)) throw notOk(res.status, `the gateway's index could not be read (${res.status})`);
+    return res.status;
+  });
+  if (typeof answer === "number") return answer;
+  const { text, held } = answer;
   if (!(await verifyEnvelope(held, keys))) throw new Error("the gateway's signed index does not verify: stop and investigate");
   return { text, index: held.index };
 }
@@ -45,4 +51,4 @@ if (typeof first !== "number") {
 } else {
   throw new Error(`the previous index could not be read (${first}); a first index needs a maintainer's run with fresh_start`);
 }
-writeFileSync(statePath, JSON.stringify(await (await gateway("/index-state")).json()));
+writeFileSync(statePath, JSON.stringify(await gatewayJson("/index-state")));
