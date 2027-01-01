@@ -50,7 +50,8 @@ A new release whose download differs from what was reviewed, whose files are not
 runner and the trigger. The signature proves which workflow signed, not that anyone approved, so the protection of
 `main` stays mandatory: every change needs a pull request, passing tests and the approval of a code owner
 (`.github/CODEOWNERS`) other than the one who pushed last. Design and spike results: horizonmods6 proposals, index-signing.md, "Keyless signing".
-`scripts/sign-index.ts` signs with sigstore-js; the envelope is `{ index, bundle }`. No `INDEX_SIGNING_KEY` secret is
+`scripts/sign-index.ts` signs with sigstore-js; the envelope is `{ index, bundle }`. The scripts compare
+the signer's whole name, as the launcher does (`exactly` in `scripts/lib/canon.ts`). No `INDEX_SIGNING_KEY` secret is
 needed. `keys/index-public.json` and `test/dev-keys.json` only matter for development lists (ed25519).
 
 ## Replay protection (in place)

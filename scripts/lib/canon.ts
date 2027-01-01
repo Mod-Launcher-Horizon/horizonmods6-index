@@ -79,6 +79,9 @@ export type Release = {
 /** adult: for people aged 18 and over. Only there when true, and can change both ways, like the mark in the catalog. */
 export type IndexMod = { ident: string; revoked: Revoked; adult?: true; releases: Release[] };
 
+/** sigstore-js takes the expected signer for a regular expression and looks for it anywhere in the real name: `main` would also fit `main-test`. */
+export const exactly = (name: string) => `^${name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}$`;
+
 /**
  * Verifies either envelope. Keyless: the bundle must sign exactly canonicalJson(index), by SIGNER (identity and issuer;
  * the launcher also pins the owner id, the ref, a GitHub-hosted runner and the trigger). ed25519: `keys` is the table,
@@ -93,7 +96,7 @@ export async function verifyEnvelope(env: Envelope, keys: Record<string, string>
     for (const trigger of pins ? pins.triggers : [null]) {
       // Fetches the root and reads the policy, nothing of the index.
       const verifier = await askAgain(() => createVerifier({
-        certificateIdentityURI: signer, certificateIssuer: SIGNER_ISSUER, ...(pins && trigger ? { certificateOIDs: oids(pins, trigger) } : {}),
+        certificateIdentityURI: exactly(signer), certificateIssuer: SIGNER_ISSUER, ...(pins && trigger ? { certificateOIDs: oids(pins, trigger) } : {}),
       })).catch((e: Error) => { throw new Error(`no signature was checked, because Sigstore's public root could not be fetched (${e.message}): start a new run once Sigstore answers`, { cause: e }); });
       try {
         verifier.verify(env.bundle as Parameters<typeof verifier.verify>[0], Buffer.from(canonicalJson(env.index)));
