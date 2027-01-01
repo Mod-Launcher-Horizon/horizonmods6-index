@@ -9,12 +9,16 @@ The gateway decides *which* versions are approved or revoked; the workflows here
 | Workflow | Started by | Does |
 |---|---|---|
 | `check-release.yml` | the gateway, when a version is published | downloads the pack at its pinned commit, hashes it, runs the checks (`checkPack` v2, unlisted code, build output hashes, GitHub attestations, a look at each program's imports and addresses, ClamAV, YARA rules from `scripts/rules.yar`), reports to `POST /internal/checks/:id` |
-| `sign-index.yml` | the gateway after an approval or revocation, and daily | **state**: the approved releases (`GET /internal/index-state`) and the previous index, both from the gateway, the index never older than the one on the `published` branch; **hash**: hashes the files of new releases; **build**: downloads and checks the new releases again, applies the guards; **sign** (environment `index-signing`): reads the state itself, checks the result and signs it without a key; **publish**: `POST /internal/index`; **mirror**: a copy on the `published` branch |
+| `sign-index.yml` | the gateway after an approval or revocation, and daily | **state**: the approved releases (`GET /internal/index-state`) and the previous index, both from the gateway, the index never older than the one on the `published` branch (one stored a moment ago may take a minute or more to be handed out: the run asks again for about two minutes); **hash**: hashes the files of new releases; **build**: downloads and checks the new releases again, applies the guards; **sign** (environment `index-signing`): reads the state itself, checks the result and signs it without a key; **publish**: `POST /internal/index`; **mirror**: a copy on the `published` branch |
 | `rescan.yml` | daily | scans every published release again with that day's ClamAV signatures and the current YARA rules; findings go to `POST /internal/rescan` as alerts for the moderators |
 | `ci.yml` | pull requests | tests and typecheck |
 
 Every call to the gateway carries a GitHub Actions OIDC token: the gateway accepts only this repository, its `main`
-branch, and the one workflow allowed for each route. There is no shared secret.
+branch, and the one workflow allowed for each route. There is no shared secret. What the signing run reads and the index it sends are
+asked for or sent again for about a minute when the gateway or GitHub does not answer, answers half or is in trouble: a run that ends
+there leaves its revocation to the next decision or the daily run. A refusal ends it at once. Sigstore is asked again in the same way, for
+its public root and for the signature. "does not verify: stop and investigate" is said only of a signature that was checked; when the root could
+not be fetched, the run says that.
 
 ## Guards (`scripts/lib/build.ts`)
 Any of these fails the run, and the previous index stays live:

@@ -71,6 +71,10 @@ describe("the workflows", () => {
     }
   });
 
+  it("ask Sigstore again for the signature, which is the last thing a run needs from others", () => {
+    expect(readFileSync("scripts/sign-index.ts", "utf8")).toContain("await askAgain(() => sign(");
+  });
+
   it("limit all downloads of a job together", () => {
     for (const f of ["hash-releases.ts", "build-index.ts"]) expect(readFileSync(`scripts/${f}`, "utf8"), f).toContain("AbortSignal.timeout(DOWNLOADS_MS)");
     expect(DOWNLOADS_MS).toBe(5 * 60_000);

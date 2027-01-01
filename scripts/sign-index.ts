@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { sign } from "sigstore";
+import { askAgain } from "./lib/gateway.js";
 import { canonicalJson, type Envelope, verifyEnvelope } from "./lib/canon.js";
 import { DEFAULT_LIMITS, GuardError, type Hashes, type State, signReport } from "./lib/build.js";
 import { stop } from "./lib/stop.js";
@@ -42,7 +43,7 @@ async function main() {
     run: process.env.GITHUB_RUN_ID,
     repo: process.env.GITHUB_REPOSITORY,
   });
-  const bundle = await sign(Buffer.from(canonicalJson(index))).catch((e: unknown) => { throw new GuardError(`Sigstore did not sign: ${(e as Error).message}`); });
+  const bundle = await askAgain(() => sign(Buffer.from(canonicalJson(index)))).catch((e: unknown) => { throw new GuardError(`Sigstore did not sign: ${(e as Error).message}`); });
   writeFileSync(outPath, JSON.stringify({ index, bundle }));
 }
 await main().catch((e: unknown) => stop(e, signReport));

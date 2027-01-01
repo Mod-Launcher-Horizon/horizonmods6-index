@@ -1,6 +1,8 @@
 // Canonical JSON and ed25519 over it: the same contract as the gateway's Atlas signing and the launcher's hz-atlas
 // canon.rs (keys sorted at every level, no whitespace, arrays keep order). Payloads use no floats.
 // Copied from horizonmods6-backend packages/domain until both live in shared/contracts.
+import { askAgain } from "./gateway.js";
+
 export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v ?? null)).join(",")}]`;
   if (value !== null && typeof value === "object") {
@@ -80,18 +82,21 @@ export type IndexMod = { ident: string; revoked: Revoked; adult?: true; releases
 /**
  * Verifies either envelope. Keyless: the bundle must sign exactly canonicalJson(index), by SIGNER (identity and issuer;
  * the launcher also pins the owner id, the ref, a GitHub-hosted runner and the trigger). ed25519: `keys` is the table,
- * `{ "dev-index-1": "<base64 of the raw 32-byte key>" }`; production has none.
+ * `{ "dev-index-1": "<base64 of the raw 32-byte key>" }`; production has none. Throws when Sigstore's public root can't be fetched:
+ * nothing was checked then, and false would send people looking for somebody who changed the index.
  */
 export async function verifyEnvelope(env: Envelope, keys: Record<string, string> = {}, signer = SIGNER, pins: SignerPins | null = signer === PRODUCTION_SIGNER ? PRODUCTION_PINS : null): Promise<boolean> {
   if (env.index?.kind !== "horizon.index") return false;
   if ("bundle" in env) {
-    const { verify } = await import("sigstore");
+    const { createVerifier } = await import("sigstore");
     // One check per allowed trigger: a policy holds one value per field.
     for (const trigger of pins ? pins.triggers : [null]) {
+      // Fetches the root and reads the policy, nothing of the index.
+      const verifier = await askAgain(() => createVerifier({
+        certificateIdentityURI: signer, certificateIssuer: SIGNER_ISSUER, ...(pins && trigger ? { certificateOIDs: oids(pins, trigger) } : {}),
+      })).catch((e: Error) => { throw new Error(`no signature was checked, because Sigstore's public root could not be fetched (${e.message}): start a new run once Sigstore answers`, { cause: e }); });
       try {
-        await verify(env.bundle as Parameters<typeof verify>[0], Buffer.from(canonicalJson(env.index)), {
-          certificateIdentityURI: signer, certificateIssuer: SIGNER_ISSUER, ...(pins && trigger ? { certificateOIDs: oids(pins, trigger) } : {}),
-        });
+        verifier.verify(env.bundle as Parameters<typeof verifier.verify>[0], Buffer.from(canonicalJson(env.index)));
         return true;
       } catch {
         // try the next trigger
