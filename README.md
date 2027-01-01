@@ -38,6 +38,8 @@ The sign job sets `issuedAt` itself, so a slow build or a wait for the signing d
 payload only with the sha256 the job that made them gave as its output, and publish and mirror take the signed index the same way.
 
 A new release whose download differs from what was reviewed, whose files are not the ones listed for review, or whose checks now fail, is left out (a warning), not signed.
+So is one the index has no room for: the gateway stores at most 20 MiB, and an index past that would hold up every revocation (`MAX_INDEX_BYTES`).
+A run warns once three quarters are used. A release takes about 130 bytes for each of its files.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 
 ## Key custody
