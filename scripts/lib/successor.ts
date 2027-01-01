@@ -48,6 +48,18 @@ export function checkNotRolledBack(held: IndexPayload, published: IndexPayload):
   if (held.seq < published.seq) throw new GuardError(`the gateway holds an older index (seq ${held.seq}) than the published one (seq ${published.seq})`);
   if (held.seq === published.seq && canonicalJson(held) !== canonicalJson(published)) throw new GuardError(`there are two different indexes with seq ${held.seq}`);
 }
+const CATCH_UP_TRIES = 9, CATCH_UP_MS = 15_000;
+/**
+ * The index the gateway hands out, asked for again while it is older than the published one. An index stored a moment ago takes a
+ * minute or more to be handed out everywhere, and two decisions in a row start two runs one right after the other.
+ */
+export async function caughtUp<T extends { index: IndexPayload }>(held: T, published: IndexPayload, again: () => Promise<T>, wait = (ms: number) => new Promise<unknown>((done) => setTimeout(done, ms))): Promise<T> {
+  for (let n = 0; n < CATCH_UP_TRIES && held.index.seq < published.seq; n++) {
+    await wait(CATCH_UP_MS);
+    held = await again();
+  }
+  return held;
+}
 /**
  * Withdrawals and 18+ marks as they are now, not as the build job saw them. A creator can change them at any moment, and a run
  * refused for that would hold up everybody's revocations.
