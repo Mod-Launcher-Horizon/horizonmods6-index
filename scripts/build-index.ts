@@ -6,7 +6,7 @@ import { DOWNLOADS_MS, MAX_PACK, download, hashPack } from "./lib/archive.js";
 import { type Envelope, verifyEnvelope } from "./lib/canon.js";
 import { DEFAULT_LIMITS, type Hashes, buildIndex, guardReport, type State } from "./lib/build.js";
 import { runChecks } from "./lib/checks.js";
-import { gateway } from "./lib/gateway.js";
+import { gatewayJson } from "./lib/gateway.js";
 import { escape, stop } from "./lib/stop.js";
 
 const [, , prevPath = "previous.json", outPath = "payload.json"] = process.argv;
@@ -18,7 +18,7 @@ const previous = prev.index ? (prev as Envelope) : null;
 if (previous && !(await verifyEnvelope(previous, keys))) throw new Error("the previous published index does not verify: stop and investigate");
 
 // In the workflow the state job fetched it (that job can reach the gateway; this one handles untrusted packs and cannot).
-const state = (process.env.STATE_FILE ? JSON.parse(readFileSync(process.env.STATE_FILE, "utf8")) : await (await gateway("/index-state")).json()) as State;
+const state = (process.env.STATE_FILE ? JSON.parse(readFileSync(process.env.STATE_FILE, "utf8")) : await gatewayJson("/index-state")) as State;
 const until = AbortSignal.timeout(DOWNLOADS_MS);
 const { payload, added, revoked, lifted, refused } = await buildIndex({
   previous: previous?.index ?? null, startAfter: "startAfter" in prev ? prev.startAfter : undefined, state, now: new Date(), run: process.env.GITHUB_RUN_ID ?? "local", repo: process.env.GITHUB_REPOSITORY ?? "local",
