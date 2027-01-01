@@ -16,7 +16,9 @@ The gateway decides *which* versions are approved or revoked; the workflows here
 Every call to the gateway carries a GitHub Actions OIDC token: the gateway accepts only this repository, its `main`
 branch, and the one workflow allowed for each route. There is no shared secret. What the signing run reads and the index it sends are
 asked for or sent again for about a minute when the gateway or GitHub does not answer, answers half or is in trouble: a run that ends
-there leaves its revocation to the next decision or the daily run. A refusal ends it at once.
+there leaves its revocation to the next decision or the daily run. A refusal ends it at once. Sigstore is asked again in the same way, for
+its public root and for the signature. "does not verify: stop and investigate" is said only of a signature that was checked; when the root could
+not be fetched, the run says that.
 
 ## Guards (`scripts/lib/build.ts`)
 Any of these fails the run, and the previous index stays live:
