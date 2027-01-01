@@ -9,7 +9,7 @@ import { type Envelope, type IndexPayload, verifyEnvelope } from "./lib/canon.js
 import { signReport } from "./lib/build.js";
 import { gateway } from "./lib/gateway.js";
 import { stop } from "./lib/stop.js";
-import { checkNotRolledBack } from "./lib/successor.js";
+import { caughtUp, checkNotRolledBack } from "./lib/successor.js";
 
 const [, , prevPath = "previous.json", statePath = "state.json"] = process.argv;
 const base = process.env.GATEWAY?.replace(/\/$/, "");
@@ -24,18 +24,25 @@ async function publishedIndex(): Promise<IndexPayload | null> {
   if (!(await verifyEnvelope(published, keys))) throw new Error("the index on the published branch does not verify: stop and investigate");
   return published.index;
 }
-const res = await fetch(`${base}/v1/index`, { headers: { "cache-control": "no-cache" } });
-if (res.ok) {
+/** What the gateway serves now, or the status it answered with instead. */
+async function served(): Promise<{ text: string; index: IndexPayload } | number> {
+  const res = await fetch(`${base}/v1/index`, { headers: { "cache-control": "no-cache" } });
+  if (!res.ok) return res.status;
   const text = await res.text();
   const held = JSON.parse(text) as Envelope;
   if (!(await verifyEnvelope(held, keys))) throw new Error("the gateway's signed index does not verify: stop and investigate");
+  return { text, index: held.index };
+}
+const first = await served();
+if (typeof first !== "number") {
   const published = await publishedIndex();
+  const held = published ? await caughtUp(first, published, async () => { const now = await served(); return typeof now === "number" ? first : now; }) : first;
   try { if (published) checkNotRolledBack(held.index, published); } catch (e) { stop(e, signReport); }
-  writeFileSync(prevPath, text);
-} else if (res.status === 503 && process.env.FRESH_START === "true") {
+  writeFileSync(prevPath, held.text);
+} else if (first === 503 && process.env.FRESH_START === "true") {
   // Launchers refuse a number lower than one they have seen, so a fresh start goes on from the published one.
   writeFileSync(prevPath, JSON.stringify({ startAfter: (await publishedIndex())?.seq ?? 0 }));
 } else {
-  throw new Error(`the previous index could not be read (${res.status}); a first index needs a maintainer's run with fresh_start`);
+  throw new Error(`the previous index could not be read (${first}); a first index needs a maintainer's run with fresh_start`);
 }
 writeFileSync(statePath, JSON.stringify(await (await gateway("/index-state")).json()));
