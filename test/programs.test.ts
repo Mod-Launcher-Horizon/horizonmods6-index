@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { elfImports, peImports, readProgram } from "../scripts/lib/programs.js";
-import { releasesToScan } from "../scripts/lib/rescan.js";
+import { releasesToScan, scanOrder } from "../scripts/lib/rescan.js";
 import { yaraFindings } from "../scripts/lib/yara.js";
 
 /** A small PE32+ with one section that imports `names` from `lib`. */
@@ -63,6 +63,15 @@ describe("the daily scan", () => {
   it("takes every release that is not revoked, withdrawn ones too", () => {
     const rel = (rev: string, revoked: unknown = null) => ({ rev, revoked, withdrawn: true, archive: { sha256: "s", at: "a" } });
     expect(releasesToScan({ index: { mods: [{ ident: "a/b", revoked: null, releases: [rel("1.0.0"), rel("1.1.0", {})] }, { ident: "c/d", revoked: {}, releases: [rel("1.0.0")] }] } })).toEqual([{ ident: "a/b", rev: "1.0.0", sha256: "s", at: "a" }]);
+  });
+  it("reaches every release within a few days when one run can't hold them all", () => {
+    for (const [releases, perRun, days] of [[2000, 800, 4], [5000, 800, 10], [10_000, 800, 21]] as const) {
+      const all = Array.from({ length: releases }, (_, i) => i), seen = new Set<number>();
+      for (let day = 20_454; day < 20_454 + days; day++) for (const r of scanOrder(all, day).slice(0, perRun)) seen.add(r);
+      expect(seen.size, `${releases} releases, ${perRun} a day`).toBe(releases);
+    }
+    expect(scanOrder([1, 2, 3], 7).sort()).toEqual([1, 2, 3]);
+    expect(scanOrder([], 7)).toEqual([]);
   });
   it("turns YARA's lines into notes", () => {
     expect(yaraFindings("Hidden_PowerShell scan/files/a b.dll\nnoise\n")).toEqual([{ code: "yara_hidden_powershell", message: "matches the rule Hidden PowerShell", path: "files/a b.dll" }]);

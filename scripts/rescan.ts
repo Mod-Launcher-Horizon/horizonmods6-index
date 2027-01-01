@@ -10,7 +10,7 @@ import { download } from "./lib/archive.js";
 import { type Envelope, verifyEnvelope } from "./lib/canon.js";
 import { sha256 } from "./lib/checks.js";
 import { escape } from "./lib/stop.js";
-import { releasesToScan } from "./lib/rescan.js";
+import { releasesToScan, scanOrder } from "./lib/rescan.js";
 import { yaraMatches } from "./lib/yara.js";
 
 const [, , indexPath = "index.json", outPath = "findings.json"] = process.argv;
@@ -21,9 +21,7 @@ const unread: string[] = [];
 const published = JSON.parse(readFileSync(indexPath, "utf8")) as Envelope;
 if (!(await verifyEnvelope(published))) throw new Error("the index on the published branch does not verify: stop and investigate");
 const all = releasesToScan(published);
-// A different start each day: should a run ever be cut off, the same releases are not left out every time.
-const start = all.length > 0 ? Math.floor(Date.now() / 86_400_000) % all.length : 0;
-const todo = [...all.slice(start), ...all.slice(0, start)];
+const todo = scanOrder(all, Math.floor(Date.now() / 86_400_000));
 // Written as it goes, so a run that is cut off still reports what it had found, and what it never reached.
 let done = 0;
 const save = () => writeFileSync(outPath, JSON.stringify({ found, unread: [...unread, ...todo.slice(done).map((r) => `${r.ident}@${r.rev}: not reached`)], scanned: done }));

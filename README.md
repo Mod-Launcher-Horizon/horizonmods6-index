@@ -40,6 +40,9 @@ payload only with the sha256 the job that made them gave as its output, and publ
 A new release whose download differs from what was reviewed, whose files are not the ones listed for review, or whose checks now fail, is left out (a warning), not signed.
 `expiresAt` is 14 days after signing; the daily run moves it forward.
 
+`rescan.yml` scans for up to 280 minutes. What does not fit is reported as not scanned, and every day starts somewhere else
+(`scanOrder`), so that each release gets its turn within days.
+
 ## Key custody
 **Keyless Sigstore.** The sign job requests a short-lived certificate for its own identity
 (`sign-index.yml` on `main`) and holds no secret; launchers pin that exact repository, workflow, branch, a GitHub-hosted
